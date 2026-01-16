@@ -1420,20 +1420,20 @@ def generate(
 @app.command()
 def refine(
     from_report: Annotated[
-        str,
+        Optional[str],
         typer.Option(
             "--from-report",
             help="Path to existing report (md or json)",
         ),
-    ],
+    ] = None,
     proposal: Annotated[
-        int,
+        Optional[int],
         typer.Option(
             "--proposal",
             "-p",
             help="Proposal number to refine (1-indexed)",
         ),
-    ],
+    ] = None,
     output: Annotated[
         Optional[str],
         typer.Option(
@@ -1450,11 +1450,37 @@ def refine(
             help="Number of web search queries (default: 3, max: 5)",
         ),
     ] = 3,
+    idea: Annotated[
+        Optional[str],
+        typer.Option(
+            "--idea",
+            help="User's specific product idea direction (max 500 chars)",
+        ),
+    ] = None,
+    quick: Annotated[
+        bool,
+        typer.Option(
+            "--quick",
+            help="Skip Analyze and Verify stages for faster results",
+        ),
+    ] = False,
+    resume: Annotated[
+        Optional[str],
+        typer.Option(
+            "--resume",
+            help="Resume from saved state file",
+        ),
+    ] = None,
 ) -> None:
     """Refine an existing proposal with web search research.
 
     Loads a proposal from an existing report and enhances it with
     additional market research from Perplexity web search.
+
+    Supports an enhanced 5-stage pipeline: Research -> Analyze -> Conclude -> Verify -> Output.
+    Use --idea to provide a specific product idea direction for the refinement.
+    Use --quick to skip Analyze and Verify stages for faster results.
+    Use --resume to continue from a previously interrupted refinement.
     """
     from pathlib import Path
 
@@ -1474,6 +1500,19 @@ def refine(
         app_config, env = load_config(state.config_path)
         db = Database(get_db_path(app_config))
         db.init_db()
+
+        # Handle --resume mode
+        if resume:
+            return _handle_resume_refinement(resume, output, app_config, env, db)
+
+        # Validate required parameters when not resuming
+        if not from_report:
+            error_console.print("[red]Error: --from-report is required (unless using --resume)[/red]")
+            raise typer.Exit(2)
+
+        if not proposal:
+            error_console.print("[red]Error: --proposal is required (unless using --resume)[/red]")
+            raise typer.Exit(2)
 
         # Validate Perplexity API key
         if not env.perplexity_api_key:
@@ -1497,6 +1536,15 @@ def refine(
         if queries < 1 or queries > 5:
             error_console.print("[red]Error: --queries must be between 1 and 5[/red]")
             raise typer.Exit(2)
+
+        # Validate --idea parameter
+        if idea is not None:
+            if len(idea) == 0:
+                error_console.print("[red]Error: --idea cannot be empty[/red]")
+                raise typer.Exit(2)
+            if len(idea) > 500:
+                error_console.print("[red]Error: --idea cannot exceed 500 characters[/red]")
+                raise typer.Exit(2)
 
         report_path = Path(from_report)
 
@@ -1546,43 +1594,80 @@ def refine(
             error_console.print(f"[red]Error: {e}[/red]")
             raise typer.Exit(2)
 
-        # Initialize refiner
-        refiner = ProposalRefiner(
-            ai_client=ai_client,
-            perplexity_client=perplexity_client,
-        )
+        # Check if we should use the enhanced pipeline
+        use_enhanced_pipeline = idea is not None or quick
 
-        # Progress display
-        progress_events = []
-
-        def on_progress(event: ProgressEvent) -> None:
-            progress_events.append(event)
-            if not state.quiet:
-                if event.item_title:
-                    console.print(f"  → {event.message}")
-
-        # Run refinement
-        if not state.quiet:
-            console.print("\nSearching for market validation...")
-
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console=console,
-            disable=state.quiet,
-        ) as progress:
-            task = progress.add_task("Refining proposal...", total=100)
-
-            def update_display(event: ProgressEvent) -> None:
-                on_progress(event)
-                pct = int((event.current / max(event.total, 1)) * 100)
-                progress.update(task, description=event.message, completed=pct)
-
-            result = refiner.refine(
-                original_proposal,
-                num_queries=queries,
-                on_progress=update_display,
+        if use_enhanced_pipeline:
+            # Use the enhanced 5-stage pipeline
+            from .analysis.pipeline_stages import (
+                create_initial_state,
             )
+
+            # Show idea direction if provided
+            if idea and not state.quiet:
+                console.print(f"\n[cyan]Idea direction:[/cyan] {idea[:100]}{'...' if len(idea) > 100 else ''}")
+
+            # Create pipeline state
+            pipeline_state = create_initial_state(
+                original_proposal,
+                user_idea=idea,
+                is_quick_mode=quick,
+                original_report_path=str(report_path),
+            )
+
+            output_dir = get_output_dir(app_config)
+
+            # Run the enhanced pipeline
+            result = _run_enhanced_pipeline(
+                pipeline_state,
+                original_proposal,
+                ai_client,
+                perplexity_client,
+                output_dir,
+                queries,
+                quick,
+                state.quiet,
+                state.verbose,
+                console,
+            )
+        else:
+            # Use the original refiner for backwards compatibility
+            refiner = ProposalRefiner(
+                ai_client=ai_client,
+                perplexity_client=perplexity_client,
+            )
+
+            # Progress display
+            progress_events = []
+
+            def on_progress(event: ProgressEvent) -> None:
+                progress_events.append(event)
+                if not state.quiet:
+                    if event.item_title:
+                        console.print(f"  → {event.message}")
+
+            # Run refinement
+            if not state.quiet:
+                console.print("\nSearching for market validation...")
+
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                console=console,
+                disable=state.quiet,
+            ) as progress:
+                task = progress.add_task("Refining proposal...", total=100)
+
+                def update_display(event: ProgressEvent) -> None:
+                    on_progress(event)
+                    pct = int((event.current / max(event.total, 1)) * 100)
+                    progress.update(task, description=event.message, completed=pct)
+
+                result = refiner.refine(
+                    original_proposal,
+                    num_queries=queries,
+                    on_progress=update_display,
+                )
 
         # Set the original report path
         result.original_report_path = str(report_path)
@@ -1648,6 +1733,249 @@ def refine(
             import traceback
             error_console.print(traceback.format_exc())
         raise typer.Exit(1)
+
+
+def _run_enhanced_pipeline(
+    pipeline_state,
+    original_proposal,
+    ai_client,
+    perplexity_client,
+    output_dir,
+    num_queries: int,
+    quick_mode: bool,
+    quiet: bool,
+    verbose: bool,
+    console_obj,
+):
+    """Run the enhanced 5-stage refinement pipeline.
+
+    Returns RefinementResult compatible with existing output handling.
+    """
+    from datetime import datetime
+    import uuid
+
+    from .analysis.pipeline_stages import (
+        ResearchStage,
+        AnalyzeStage,
+        ConcludeStage,
+        VerifyStage,
+        OutputStage,
+        save_state,
+    )
+    from .storage.models import (
+        PipelineStage,
+        RefinementResult,
+        ProgressEvent,
+        ProgressStatus,
+    )
+
+    def display_progress(event: ProgressEvent) -> None:
+        """Display progress for enhanced pipeline."""
+        if quiet:
+            return
+
+        stage_icons = {
+            PipelineStage.RESEARCH.value: "[Research]",
+            PipelineStage.ANALYZE.value: "[Analyze]",
+            PipelineStage.CONCLUDE.value: "[Conclude]",
+            PipelineStage.VERIFY.value: "[Verify]",
+            PipelineStage.OUTPUT.value: "[Output]",
+        }
+
+        stage_label = stage_icons.get(event.stage, f"[{event.stage}]")
+
+        if event.status == ProgressStatus.STARTED:
+            console_obj.print(f"\n{stage_label} {event.message}")
+        elif event.status == ProgressStatus.IN_PROGRESS:
+            console_obj.print(f"  → {event.message}")
+        elif event.status == ProgressStatus.COMPLETED:
+            console_obj.print(f"  [green]✓[/green] {event.message}")
+
+    # Stage 1: Research
+    research_stage = ResearchStage(perplexity_client, ai_client)
+    pipeline_state = research_stage.execute(
+        pipeline_state, original_proposal, num_queries, display_progress
+    )
+    save_state(pipeline_state, output_dir)
+
+    # Stage 2: Analyze (skip in quick mode)
+    if not quick_mode:
+        analyze_stage = AnalyzeStage(ai_client)
+        pipeline_state = analyze_stage.execute(pipeline_state, display_progress)
+        save_state(pipeline_state, output_dir)
+    else:
+        if not quiet:
+            console_obj.print("\n[Analyze] [dim]Skipped (quick mode)[/dim]")
+        pipeline_state.completed_stages.append(PipelineStage.ANALYZE)
+        pipeline_state.current_stage = PipelineStage.CONCLUDE
+
+    # Stage 3: Conclude
+    conclude_stage = ConcludeStage(ai_client)
+    pipeline_state = conclude_stage.execute(
+        pipeline_state, original_proposal, display_progress
+    )
+    save_state(pipeline_state, output_dir)
+
+    # Stage 4: Verify (skip in quick mode)
+    if not quick_mode:
+        verify_stage = VerifyStage(perplexity_client, ai_client)
+        pipeline_state = verify_stage.execute(pipeline_state, display_progress)
+        save_state(pipeline_state, output_dir)
+    else:
+        if not quiet:
+            console_obj.print("\n[Verify] [dim]Skipped (quick mode)[/dim]")
+        pipeline_state.completed_stages.append(PipelineStage.VERIFY)
+        pipeline_state.current_stage = PipelineStage.OUTPUT
+
+    # Stage 5: Output
+    output_stage = OutputStage(ai_client)
+    refined_proposal = output_stage.execute(
+        pipeline_state, original_proposal, display_progress
+    )
+    save_state(pipeline_state, output_dir)
+
+    # Build RefinementResult for compatibility
+    result = RefinementResult(
+        refinement_id=f"ref_{uuid.uuid4().hex[:8]}",
+        original_proposal_id=original_proposal.proposal_id,
+        original_report_path=pipeline_state.original_report_path or "",
+        web_search_queries=[r.query for r in pipeline_state.research_results],
+        web_search_results=pipeline_state.research_results,
+        enhanced_evidence=pipeline_state.analysis_themes,
+        refined_proposal=refined_proposal,
+        created_at=datetime.utcnow(),
+        pipeline_state_path=str(output_dir / f"refined-{original_proposal.proposal_id}.state.json"),
+        stages_completed=pipeline_state.completed_stages,
+        stages_skipped=pipeline_state.skipped_stages,
+        was_resumed=False,
+        conclusions=pipeline_state.conclusions,
+    )
+
+    # Print summary
+    if not quiet:
+        console_obj.print("\n[bold]Summary:[/bold]")
+        completed_count = len([s for s in pipeline_state.completed_stages if s not in pipeline_state.skipped_stages])
+        console_obj.print(f"  Stages: {completed_count}/5 completed")
+
+        high_count = sum(1 for c in pipeline_state.conclusions if c.confidence.value == "high")
+        med_count = sum(1 for c in pipeline_state.conclusions if c.confidence.value == "medium")
+        low_count = sum(1 for c in pipeline_state.conclusions if c.confidence.value == "low")
+        console_obj.print(f"  Conclusions: {len(pipeline_state.conclusions)} ({high_count} HIGH, {med_count} MEDIUM, {low_count} LOW)")
+
+        if refined_proposal.idea_alignment_score is not None:
+            console_obj.print(f"  Idea alignment: {refined_proposal.idea_alignment_score:.0%}")
+
+    return result
+
+
+def _handle_resume_refinement(
+    resume_path: str,
+    output: Optional[str],
+    app_config,
+    env,
+    db,
+):
+    """Handle --resume mode for refinement."""
+    from pathlib import Path
+
+    from .ai.client import AIClient
+    from .analysis.pipeline_stages import load_state, PipelineStageError
+    from .analysis.refiner import load_proposals_from_report, write_refined_output
+    from .scrapers.perplexity import PerplexityClient
+
+    state_path = Path(resume_path)
+
+    if not state_path.exists():
+        error_console.print(f"[red]Error: State file not found: {state_path}[/red]")
+        raise typer.Exit(5)
+
+    try:
+        pipeline_state = load_state(state_path)
+    except PipelineStageError as e:
+        error_console.print(f"[red]Error loading state: {e}[/red]")
+        raise typer.Exit(5)
+
+    if not state.quiet:
+        console.print(f"\nResuming from: {state_path}")
+        console.print(f"  State ID: {pipeline_state.state_id}")
+        console.print(f"  Current stage: {pipeline_state.current_stage.value}")
+        console.print(f"  Completed: {', '.join(s.value for s in pipeline_state.completed_stages)}")
+
+    # Load original proposal
+    if not pipeline_state.original_report_path:
+        error_console.print("[red]Error: State file missing original report path[/red]")
+        raise typer.Exit(5)
+
+    try:
+        proposals = load_proposals_from_report(Path(pipeline_state.original_report_path))
+        original_proposal = next(
+            (p for p in proposals if p.proposal_id == pipeline_state.original_proposal_id),
+            None
+        )
+        if not original_proposal:
+            error_console.print(f"[red]Error: Original proposal {pipeline_state.original_proposal_id} not found[/red]")
+            raise typer.Exit(5)
+    except Exception as e:
+        error_console.print(f"[red]Error loading original proposal: {e}[/red]")
+        raise typer.Exit(5)
+
+    # Initialize clients
+    ai_client = AIClient(env, app_config.analysis, db)
+    perplexity_client = PerplexityClient(env)
+
+    output_dir = get_output_dir(app_config)
+
+    # Mark as resumed
+    pipeline_state.was_resumed = True
+
+    # Continue pipeline from current stage
+    result = _run_enhanced_pipeline(
+        pipeline_state,
+        original_proposal,
+        ai_client,
+        perplexity_client,
+        output_dir,
+        num_queries=3,  # Default
+        quick_mode=pipeline_state.is_quick_mode,
+        quiet=state.quiet,
+        verbose=state.verbose,
+        console_obj=console,
+    )
+
+    result.was_resumed = True
+
+    # Write output
+    if output:
+        output_path = Path(output)
+        if output_path.is_dir():
+            output_path = write_refined_output(result, output_path)
+        else:
+            output_dir = output_path.parent
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output_path = write_refined_output(result, output_dir)
+    else:
+        output_path = write_refined_output(result, output_dir)
+
+    result.output_path = str(output_path)
+
+    # Output results
+    if state.json_output:
+        console.print_json(data={
+            "status": "success",
+            "refinement": {
+                "refinement_id": result.refinement_id,
+                "original_proposal_id": result.original_proposal_id,
+                "output_path": str(output_path),
+                "was_resumed": True,
+                "stages_completed": [s.value for s in result.stages_completed],
+            },
+        })
+    else:
+        if not state.quiet:
+            console.print("\n[green]✓ Refinement complete (resumed)[/green]")
+            console.print(f"  File: [cyan]{output_path}[/cyan]")
+
+    return result
 
 
 if __name__ == "__main__":

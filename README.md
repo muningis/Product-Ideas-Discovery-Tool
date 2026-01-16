@@ -194,6 +194,41 @@ product-ideas refine --from-report output/report.md --proposal 2 --output refine
 product-ideas refine --from-report output/report.md --proposal 1 --queries 5
 ```
 
+##### Enhanced Refinement with User Ideas
+
+Provide your own product idea direction to guide the refinement:
+
+```bash
+# Refine with a specific idea direction
+product-ideas refine --from-report output/report.md --proposal 1 \
+  --idea "A mobile app that uses AI to track mood patterns"
+
+# Quick mode for faster results (skips Analyze and Verify stages)
+product-ideas refine --from-report output/report.md --proposal 1 --quick
+
+# Resume an interrupted refinement
+product-ideas refine --resume output/refined-prop_001.state.json
+```
+
+##### Refinement Pipeline Stages
+
+The enhanced refinement follows a 5-stage pipeline:
+
+1. **Research**: Gather market data via web search
+2. **Analyze**: Identify patterns and themes from the data
+3. **Conclude**: Form hypotheses with confidence levels
+4. **Verify**: Validate conclusions with targeted searches
+5. **Output**: Generate the refined proposal
+
+Use `--quick` to skip Analyze and Verify stages for faster (but less thorough) results.
+
+##### Confidence Levels
+
+Conclusions are tagged with confidence levels:
+- **HIGH**: Verified by multiple sources, no contradictions
+- **MEDIUM**: Partial verification or mixed evidence
+- **LOW**: Unverified or contradicted
+
 Refinement requires `PERPLEXITY_API_KEY` environment variable:
 ```bash
 export PERPLEXITY_API_KEY=your_perplexity_api_key

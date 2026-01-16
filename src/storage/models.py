@@ -37,6 +37,24 @@ class AnalysisStage(str, Enum):
     REFINE = "refine"
 
 
+class PipelineStage(str, Enum):
+    """Enhanced refinement pipeline stages."""
+
+    RESEARCH = "research"
+    ANALYZE = "analyze"
+    CONCLUDE = "conclude"
+    VERIFY = "verify"
+    OUTPUT = "output"
+
+
+class ConfidenceLevel(str, Enum):
+    """Three-tier confidence scoring for conclusions."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
 class ProgressStatus(str, Enum):
     """Progress event status values."""
 
@@ -123,6 +141,51 @@ class AnalysisRun(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class Conclusion(BaseModel):
+    """A hypothesis formed during the Conclude stage."""
+
+    conclusion_id: str
+    statement: str
+    supporting_evidence: list[str] = Field(default_factory=list)
+    confidence: ConfidenceLevel = ConfidenceLevel.LOW
+    verification_status: str = "pending"  # pending | verified | contradicted | unverified
+    verification_queries: list[str] = Field(default_factory=list)
+    contradicting_evidence: list[str] = Field(default_factory=list)
+
+
+class VerificationResult(BaseModel):
+    """Result of verification search for a conclusion."""
+
+    conclusion_id: str
+    query: str
+    confirming_facts: list[str] = Field(default_factory=list)
+    contradicting_facts: list[str] = Field(default_factory=list)
+    search_succeeded: bool = True
+
+
+class PipelineState(BaseModel):
+    """Intermediate state passed between pipeline stages."""
+
+    state_id: str
+    original_proposal_id: str
+    user_idea: Optional[str] = None
+    current_stage: PipelineStage = PipelineStage.RESEARCH
+    completed_stages: list[PipelineStage] = Field(default_factory=list)
+
+    # Accumulated data
+    research_results: list["WebSearchResult"] = Field(default_factory=list)
+    analysis_themes: dict[str, list[str]] = Field(default_factory=dict)
+    conclusions: list[Conclusion] = Field(default_factory=list)
+    verification_results: list[VerificationResult] = Field(default_factory=list)
+
+    # Metadata
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    is_quick_mode: bool = False
+    skipped_stages: list[PipelineStage] = Field(default_factory=list)
+    original_report_path: Optional[str] = None
+
+
 class MarketGap(BaseModel):
     """Identified market opportunity (in-memory only)."""
 
@@ -150,6 +213,11 @@ class ProductProposal(BaseModel):
     original_proposal_id: Optional[str] = None
     is_refined: bool = False
     web_search_evidence: list[str] = Field(default_factory=list)
+
+    # Enhanced refinement fields (optional)
+    conclusions: Optional[list["Conclusion"]] = None
+    evidence_confidence: Optional[ConfidenceLevel] = None
+    idea_alignment_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 class WebSearchResult(BaseModel):
@@ -188,6 +256,13 @@ class RefinementResult(BaseModel):
     refined_proposal: Optional["ProductProposal"] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     output_path: str = ""
+
+    # Enhanced refinement fields (optional)
+    pipeline_state_path: Optional[str] = None
+    stages_completed: list[PipelineStage] = Field(default_factory=list)
+    stages_skipped: list[PipelineStage] = Field(default_factory=list)
+    was_resumed: bool = False
+    conclusions: list[Conclusion] = Field(default_factory=list)
 
 
 # Source-specific data schemas for type hints

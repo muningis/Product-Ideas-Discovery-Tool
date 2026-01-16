@@ -318,3 +318,114 @@ Respond with a JSON object:
 
 Each query should be specific enough to return actionable market research data.
 Avoid generic queries - be specific to the problem domain."""
+
+# Enhanced refinement pipeline prompts
+
+VERIFICATION_QUERIES_PROMPT = """Generate verification search queries for the following conclusions to test their validity.
+
+Conclusions to verify:
+{conclusions}
+
+For each conclusion, generate queries that would help:
+1. CONFIRM the conclusion with additional evidence
+2. CHALLENGE the conclusion by finding counter-evidence or alternative explanations
+
+This is critical: We want to avoid confirmation bias. Generate queries that could potentially DISPROVE the conclusions, not just confirm them.
+
+Respond with a JSON object:
+{{
+  "verification_queries": [
+    {{
+      "conclusion_id": "conc_001",
+      "confirming_query": "search query to find supporting evidence",
+      "challenging_query": "search query to find counter-evidence or alternatives"
+    }}
+  ]
+}}
+
+Make queries specific and likely to return useful research data. Avoid generic or biased queries."""
+
+ANALYZE_THEMES_PROMPT = """Analyze the following research data and extract patterns and themes.
+
+{focus_context}
+
+Research Data:
+{research_data}
+
+User's Idea Direction (if provided):
+{user_idea}
+
+Identify:
+1. Recurring themes across the data
+2. Strong patterns that appear multiple times
+3. Connections between different data points
+4. Evidence that supports or contradicts the user's idea (if provided)
+
+Respond with a JSON object:
+{{
+  "themes": {{
+    "market_growth": ["facts related to market growth"],
+    "user_needs": ["facts about user needs and pain points"],
+    "competition": ["facts about competitive landscape"],
+    "trends": ["facts about industry trends"],
+    "idea_alignment": ["facts that relate to the user's idea direction"]
+  }},
+  "key_patterns": [
+    {{
+      "pattern": "description of the pattern",
+      "evidence_count": 3,
+      "sources": ["fact 1", "fact 2", "fact 3"]
+    }}
+  ],
+  "idea_support_score": 0.0
+}}
+
+The idea_support_score should be between 0.0 and 1.0, indicating how well the evidence supports the user's idea (if provided). If no idea was provided, set to null."""
+
+FORM_CONCLUSIONS_PROMPT = """Based on the analyzed themes and patterns, form hypotheses about the market opportunity.
+
+{focus_context}
+
+Analysis Themes:
+{themes}
+
+Key Patterns:
+{patterns}
+
+User's Idea Direction:
+{user_idea}
+
+Original Proposal Context:
+{proposal_context}
+
+Form 3-5 specific, testable conclusions about:
+1. Market opportunity viability
+2. Target user validation
+3. Competitive positioning
+4. Key success factors
+5. Potential risks or challenges
+
+Each conclusion should be:
+- Specific and falsifiable
+- Grounded in the evidence
+- Relevant to the product opportunity
+
+Respond with a JSON object:
+{{
+  "conclusions": [
+    {{
+      "conclusion_id": "conc_001",
+      "statement": "specific hypothesis statement",
+      "supporting_evidence": ["evidence 1", "evidence 2"],
+      "confidence": "low",
+      "category": "market_opportunity|user_validation|competition|success_factors|risks"
+    }}
+  ],
+  "idea_alignment": {{
+    "score": 0.0,
+    "supporting_conclusions": ["conc_001"],
+    "contradicting_conclusions": []
+  }}
+}}
+
+Initial confidence should be "low" for all conclusions until verified."""

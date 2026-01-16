@@ -160,3 +160,81 @@ def sample_proposal_data():
         "next_steps": ["Build GitHub integration", "User interviews"],
         "confidence_score": 0.75,
     }
+
+
+@pytest.fixture
+def sample_product_proposal():
+    """Create a sample ProductProposal model for testing."""
+    from src.storage.models import ProductProposal
+
+    return ProductProposal(
+        proposal_id="prop_test001",
+        gap_id="gap_test001",
+        problem_statement="Developers waste time context-switching between tools",
+        solution_approach="Unified dashboard integrating common dev tools",
+        target_audience={
+            "primary": "Full-stack developers",
+            "secondary": "Dev team leads",
+        },
+        hackathon_scope="MVP with GitHub and Jira integration",
+        success_criteria=[
+            "50 beta users in first month",
+            "80% report time savings",
+        ],
+        evidence_refs=["reddit_post_123", "hn_comment_456"],
+    )
+
+
+@pytest.fixture
+def sample_pipeline_state():
+    """Create a sample PipelineState for testing."""
+    from src.storage.models import (
+        Conclusion,
+        ConfidenceLevel,
+        PipelineStage,
+        PipelineState,
+    )
+
+    return PipelineState(
+        state_id="state_test123456",
+        original_proposal_id="prop_test001",
+        user_idea="A mobile app for developer productivity",
+        current_stage=PipelineStage.RESEARCH,
+        completed_stages=[],
+        is_quick_mode=False,
+        skipped_stages=[],
+    )
+
+
+@pytest.fixture
+def sample_conclusion():
+    """Create a sample Conclusion for testing."""
+    from src.storage.models import Conclusion, ConfidenceLevel
+
+    return Conclusion(
+        conclusion_id="conc_001",
+        statement="Developer tools market is growing 12% annually",
+        supporting_evidence=[
+            "Market research shows 12% CAGR",
+            "Enterprise spending on dev tools increased 15% in 2024",
+        ],
+        confidence=ConfidenceLevel.LOW,
+        verification_status="pending",
+    )
+
+
+@pytest.fixture
+def sample_verification_result():
+    """Create a sample VerificationResult for testing."""
+    from src.storage.models import VerificationResult
+
+    return VerificationResult(
+        conclusion_id="conc_001",
+        query="developer tools market growth rate",
+        confirming_facts=[
+            "Gartner reports 12% CAGR for developer tools",
+            "IDC forecasts $30B market by 2026",
+        ],
+        contradicting_facts=[],
+        search_succeeded=True,
+    )

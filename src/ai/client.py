@@ -463,11 +463,49 @@ class MockAIClient:
                     "user needs for test solution",
                     "competitors in test space",
                 ],
-                # For analyze_search_results
+                # For analyze_search_results / AnalyzeStage
                 "market_data": ["Market is estimated at $10 billion"],
                 "user_needs": ["Users want simpler solutions"],
                 "competition": ["Few direct competitors exist"],
                 "trends": ["Growing demand in this space"],
+                "themes": {
+                    "market_growth": ["Market growing 15% annually"],
+                    "user_needs": ["Users want simplicity"],
+                },
+                "key_patterns": [
+                    {"pattern": "Growing market", "evidence_count": 3, "sources": ["fact1"]},
+                ],
+                "idea_support_score": 0.75,
+                # For ConcludeStage - form_conclusions
+                "conclusions": [
+                    {
+                        "conclusion_id": "conc_001",
+                        "statement": "Market opportunity exists in this space",
+                        "supporting_evidence": ["Market is $10B", "Growing 15% annually"],
+                        "confidence": "low",
+                        "category": "market_opportunity",
+                    },
+                    {
+                        "conclusion_id": "conc_002",
+                        "statement": "Users want simpler solutions",
+                        "supporting_evidence": ["Users report complexity issues"],
+                        "confidence": "low",
+                        "category": "user_validation",
+                    },
+                ],
+                "idea_alignment": {
+                    "score": 0.75,
+                    "supporting_conclusions": ["conc_001"],
+                    "contradicting_conclusions": [],
+                },
+                # For VerifyStage - verification_queries
+                "verification_queries": [
+                    {
+                        "conclusion_id": "conc_001",
+                        "confirming_query": "market opportunity evidence",
+                        "challenging_query": "market saturation concerns",
+                    },
+                ],
                 # For generate_refined_proposal
                 "problem_statement": "Refined test problem with market context",
                 "solution_approach": "Refined test solution with competitive positioning",

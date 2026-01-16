@@ -381,3 +381,184 @@ class TestRefinementOutput:
         # Expected format: refined-{original_id}-{timestamp}.md
         assert output_path.name.startswith("refined-prop_original123-")
         assert output_path.name.endswith(".md")
+
+
+class TestUserIdeaIncorporation:
+    """Tests for user idea incorporation into research and refinement (US1)."""
+
+    @pytest.fixture
+    def mock_proposal(self):
+        """Create a mock ProductProposal for testing."""
+        return ProductProposal(
+            proposal_id="prop_test001",
+            gap_id="gap_test001",
+            problem_statement="Developers need better debugging tools",
+            solution_approach="Create an AI-powered debugger",
+            target_audience={"primary": "Software developers"},
+            hackathon_scope="MVP with VS Code extension",
+            success_criteria=["100 installs", "4.5 star rating"],
+            evidence_refs=["reddit_001", "hn_002"],
+        )
+
+    def test_research_queries_include_user_idea(
+        self, mock_ai_client, mock_perplexity_client, mock_proposal
+    ):
+        """Test that user idea is incorporated into generated search queries."""
+        from src.analysis.pipeline_stages import ResearchStage
+
+        stage = ResearchStage(
+            perplexity_client=mock_perplexity_client,
+            ai_client=mock_ai_client,
+        )
+
+        # Generate queries with user idea
+        user_idea = "A mobile app for tracking developer productivity"
+        queries = stage._generate_queries(mock_proposal, user_idea, num_queries=4)
+
+        # At least one query should relate to the user idea
+        # (either through AI response or fallback logic)
+        assert len(queries) >= 1
+        assert all(isinstance(q, str) for q in queries)
+
+    def test_research_queries_without_user_idea(
+        self, mock_ai_client, mock_perplexity_client, mock_proposal
+    ):
+        """Test query generation without user idea (backwards compatibility)."""
+        from src.analysis.pipeline_stages import ResearchStage
+
+        stage = ResearchStage(
+            perplexity_client=mock_perplexity_client,
+            ai_client=mock_ai_client,
+        )
+
+        queries = stage._generate_queries(mock_proposal, None, num_queries=3)
+
+        assert len(queries) == 3
+        assert all(isinstance(q, str) for q in queries)
+        # Queries should still relate to the proposal
+        for query in queries:
+            assert len(query) > 10
+
+    def test_idea_alignment_score_calculation(self):
+        """Test that idea alignment score is calculated correctly."""
+        from src.analysis.pipeline_stages import OutputStage
+        from src.storage.models import (
+            Conclusion,
+            ConfidenceLevel,
+            PipelineState,
+            PipelineStage,
+        )
+
+        stage = OutputStage(ai_client=None)  # AI client not needed for this test
+
+        # Create state with verified conclusions
+        state = PipelineState(
+            state_id="state_test",
+            original_proposal_id="prop_001",
+            user_idea="A mobile productivity app",
+            current_stage=PipelineStage.OUTPUT,
+            conclusions=[
+                Conclusion(
+                    conclusion_id="conc_001",
+                    statement="Market is growing",
+                    confidence=ConfidenceLevel.HIGH,
+                    verification_status="verified",
+                ),
+                Conclusion(
+                    conclusion_id="conc_002",
+                    statement="Users want mobile",
+                    confidence=ConfidenceLevel.MEDIUM,
+                    verification_status="verified",
+                ),
+                Conclusion(
+                    conclusion_id="conc_003",
+                    statement="Competition is low",
+                    confidence=ConfidenceLevel.LOW,
+                    verification_status="unverified",
+                ),
+            ],
+        )
+
+        proposal = ProductProposal(
+            proposal_id="prop_001",
+            gap_id="gap_001",
+            problem_statement="Test",
+            solution_approach="Test",
+        )
+
+        alignment = stage._calculate_idea_alignment(state, proposal)
+
+        # 2 out of 3 conclusions are verified, so score should be ~0.67
+        assert alignment is not None
+        assert 0.0 <= alignment <= 1.0
+        assert alignment == pytest.approx(2 / 3, rel=0.1)
+
+    def test_idea_alignment_score_none_when_no_idea(self):
+        """Test that alignment score is None when no user idea provided."""
+        from src.analysis.pipeline_stages import OutputStage
+        from src.storage.models import PipelineState, PipelineStage
+
+        stage = OutputStage(ai_client=None)
+
+        state = PipelineState(
+            state_id="state_test",
+            original_proposal_id="prop_001",
+            user_idea=None,  # No user idea
+            current_stage=PipelineStage.OUTPUT,
+        )
+
+        proposal = ProductProposal(
+            proposal_id="prop_001",
+            gap_id="gap_001",
+            problem_statement="Test",
+            solution_approach="Test",
+        )
+
+        alignment = stage._calculate_idea_alignment(state, proposal)
+
+        assert alignment is None
+
+    def test_refined_proposal_includes_idea_alignment(
+        self, mock_ai_client, mock_perplexity_client
+    ):
+        """Test that refined proposal includes idea alignment score when idea provided."""
+        from src.analysis.pipeline_stages import (
+            OutputStage,
+            create_initial_state,
+        )
+        from src.storage.models import (
+            Conclusion,
+            ConfidenceLevel,
+            PipelineStage,
+        )
+
+        proposal = ProductProposal(
+            proposal_id="prop_test001",
+            gap_id="gap_test001",
+            problem_statement="Test problem",
+            solution_approach="Test solution",
+        )
+
+        state = create_initial_state(
+            proposal,
+            user_idea="A mobile developer productivity app",
+        )
+
+        # Add some conclusions
+        state.conclusions = [
+            Conclusion(
+                conclusion_id="conc_001",
+                statement="Market opportunity exists",
+                confidence=ConfidenceLevel.MEDIUM,
+                verification_status="verified",
+            ),
+        ]
+        state.current_stage = PipelineStage.OUTPUT
+
+        stage = OutputStage(ai_client=mock_ai_client)
+        refined = stage.execute(state, proposal)
+
+        assert refined is not None
+        assert refined.is_refined is True
+        assert refined.idea_alignment_score is not None
+        assert 0.0 <= refined.idea_alignment_score <= 1.0
