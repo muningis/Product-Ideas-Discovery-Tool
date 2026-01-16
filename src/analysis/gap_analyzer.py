@@ -1,10 +1,9 @@
 """Stage 4: Gap Analyzer - Identify market gaps from validated findings."""
 
-import json
-from typing import Any
+from typing import Any, Optional
 
 from ..ai.client import AIClient
-from ..ai.prompts import GAP_ANALYSIS_PROMPT
+from ..ai.prompts import DEFAULT_FOCUS_CONTEXT, GAP_ANALYSIS_PROMPT
 from ..storage.models import AnalysisStage, DemandSignal, MarketGap
 
 
@@ -18,13 +17,15 @@ class GapAnalyzer:
     - Supporting evidence
     """
 
-    def __init__(self, ai_client: AIClient):
+    def __init__(self, ai_client: AIClient, focus_context: Optional[str] = None):
         """Initialize gap analyzer.
 
         Args:
             ai_client: AI client for Claude calls.
+            focus_context: Focus context to guide analysis.
         """
         self.ai_client = ai_client
+        self.focus_context = focus_context or DEFAULT_FOCUS_CONTEXT
 
     def _format_validated_findings(self, validated: dict[str, Any]) -> str:
         """Format validated findings for gap analysis."""
@@ -70,7 +71,10 @@ class GapAnalyzer:
             List of identified market gaps.
         """
         formatted = self._format_validated_findings(validated)
-        prompt = GAP_ANALYSIS_PROMPT.format(validated_findings=formatted)
+        prompt = GAP_ANALYSIS_PROMPT.format(
+            validated_findings=formatted,
+            focus_context=self.focus_context,
+        )
 
         result, tokens, cached = self.ai_client.call_with_json_response(
             prompt=prompt,

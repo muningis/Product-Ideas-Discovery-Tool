@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..ai.client import AIClient
-from ..ai.prompts import PROPOSAL_PROMPT
+from ..ai.prompts import DEFAULT_FOCUS_CONTEXT, PROPOSAL_PROMPT
 from ..storage.models import AnalysisStage, MarketGap, ProductProposal
 
 
@@ -65,15 +65,18 @@ class ProposalGenerator:
         self,
         ai_client: AIClient,
         template_path: Optional[Path] = None,
+        focus_context: Optional[str] = None,
     ):
         """Initialize proposal generator.
 
         Args:
             ai_client: AI client for Claude calls.
             template_path: Optional path to custom template.
+            focus_context: Focus context to guide analysis.
         """
         self.ai_client = ai_client
         self.template = self._load_template(template_path)
+        self.focus_context = focus_context or DEFAULT_FOCUS_CONTEXT
 
     def _load_template(self, template_path: Optional[Path]) -> str:
         """Load proposal template."""
@@ -133,16 +136,28 @@ Evidence:{evidence_str}"""
             f"{i}. {step}" for i, step in enumerate(proposal_data.get("next_steps", []), 1)
         )
 
-        # Replace placeholders
+        # Get values for placeholders
+        problem = proposal_data.get("problem_statement", "")
+        solution = proposal_data.get("solution_approach", "")
+        competitive = proposal_data.get("competitive_advantage", "")
+
+        # Replace placeholders (include both long and short forms for compatibility)
         replacements = {
             "{{product_name}}": proposal_data.get("product_name", "Untitled"),
             "{{tagline}}": proposal_data.get("tagline", ""),
-            "{{problem_statement}}": proposal_data.get("problem_statement", ""),
-            "{{solution_approach}}": proposal_data.get("solution_approach", ""),
+            # Long form (used in DEFAULT_TEMPLATE)
+            "{{problem_statement}}": problem,
+            "{{solution_approach}}": solution,
+            "{{competitive_advantage}}": competitive,
+            "{{evidence_summary}}": evidence_summary,
+            # Short form aliases (used in templates/proposal.md)
+            "{{problem}}": problem,
+            "{{solution}}": solution,
+            "{{competitive_landscape}}": competitive,
+            "{{evidence}}": evidence_summary,
+            # Common placeholders
             "{{features}}": features,
             "{{target_audience}}": target_audience,
-            "{{competitive_advantage}}": proposal_data.get("competitive_advantage", ""),
-            "{{evidence_summary}}": evidence_summary,
             "{{risks}}": risks,
             "{{next_steps}}": next_steps,
             "{{confidence_score}}": proposal_data.get("confidence_score", "unknown"),
@@ -168,7 +183,11 @@ Evidence:{evidence_str}"""
             Generated product proposal.
         """
         formatted_gap = self._format_gap(gap)
-        prompt = PROPOSAL_PROMPT.format(gap=formatted_gap, gap_id=gap.gap_id)
+        prompt = PROPOSAL_PROMPT.format(
+            gap=formatted_gap,
+            gap_id=gap.gap_id,
+            focus_context=self.focus_context,
+        )
 
         result, tokens, cached = self.ai_client.call_with_json_response(
             prompt=prompt,

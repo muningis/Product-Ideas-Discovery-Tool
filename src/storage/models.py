@@ -106,6 +106,7 @@ class AnalysisRun(BaseModel):
     sources_used: list[Source] = Field(default_factory=list)
     final_output_path: Optional[str] = None
     status: RunStatus = RunStatus.IN_PROGRESS
+    focus_description: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     completed_at: Optional[datetime] = None
 

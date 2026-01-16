@@ -1,9 +1,9 @@
 """Stage 1: Source Summarizer - Extract themes, pain points, and feature requests."""
 
-from typing import Any
+from typing import Any, Optional
 
 from ..ai.client import AIClient
-from ..ai.prompts import SUMMARIZE_PROMPT
+from ..ai.prompts import DEFAULT_FOCUS_CONTEXT, SUMMARIZE_PROMPT
 from ..storage.database import Database
 from ..storage.models import AnalysisStage, NormalizedContent, Source
 
@@ -17,17 +17,25 @@ class Summarizer:
     - Feature requests
     """
 
-    def __init__(self, ai_client: AIClient, db: Database, batch_size: int = 30):
+    def __init__(
+        self,
+        ai_client: AIClient,
+        db: Database,
+        batch_size: int = 30,
+        focus_context: Optional[str] = None,
+    ):
         """Initialize summarizer.
 
         Args:
             ai_client: AI client for Claude calls.
             db: Database instance.
             batch_size: Number of items per API call.
+            focus_context: Focus context to guide analysis.
         """
         self.ai_client = ai_client
         self.db = db
         self.batch_size = batch_size
+        self.focus_context = focus_context or DEFAULT_FOCUS_CONTEXT
 
     def _batch_content(
         self, content: list[NormalizedContent]
@@ -89,6 +97,7 @@ class Summarizer:
             prompt = SUMMARIZE_PROMPT.format(
                 source=source.value,
                 content=formatted_content,
+                focus_context=self.focus_context,
             )
 
             result, tokens, cached = self.ai_client.call_with_json_response(

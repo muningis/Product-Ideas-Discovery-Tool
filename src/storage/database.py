@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
     sources_used JSON,
     final_output_path TEXT,
     status TEXT DEFAULT 'in_progress' CHECK(status IN ('in_progress', 'completed', 'failed', 'cancelled')),
+    focus_description TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP
 );
@@ -114,6 +115,18 @@ class Database:
             statement = statement.strip()
             if statement:
                 self.db.execute(statement)
+        # Run migrations for existing databases
+        self._migrate_db()
+
+    def _migrate_db(self) -> None:
+        """Apply schema migrations to existing databases."""
+        # Migration: Add focus_description column to analysis_runs if missing
+        if "analysis_runs" in self.db.table_names():
+            columns = {col.name for col in self.db["analysis_runs"].columns}
+            if "focus_description" not in columns:
+                self.db.execute(
+                    "ALTER TABLE analysis_runs ADD COLUMN focus_description TEXT"
+                )
 
     def close(self) -> None:
         """Close database connection."""
@@ -374,6 +387,7 @@ class Database:
                 "sources_used": json.dumps([s.value for s in run.sources_used]),
                 "final_output_path": run.final_output_path,
                 "status": run.status.value,
+                "focus_description": run.focus_description,
                 "created_at": run.created_at.isoformat(),
                 "completed_at": run.completed_at.isoformat() if run.completed_at else None,
             }
@@ -428,6 +442,7 @@ class Database:
             sources_used=[Source(s) for s in sources],
             final_output_path=row["final_output_path"],
             status=RunStatus(row["status"]),
+            focus_description=row.get("focus_description"),
             created_at=datetime.fromisoformat(row["created_at"])
             if row["created_at"]
             else datetime.utcnow(),
@@ -451,6 +466,7 @@ class Database:
             "sources_used",
             "final_output_path",
             "status",
+            "focus_description",
             "created_at",
             "completed_at",
         ]
@@ -472,6 +488,7 @@ class Database:
                     sources_used=[Source(s) for s in sources],
                     final_output_path=row_dict["final_output_path"],
                     status=RunStatus(row_dict["status"]),
+                    focus_description=row_dict.get("focus_description"),
                     created_at=datetime.fromisoformat(row_dict["created_at"])
                     if row_dict["created_at"]
                     else datetime.utcnow(),

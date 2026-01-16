@@ -1,10 +1,9 @@
 """Stage 2: Cross-Referencer - Find common patterns across sources."""
 
-import json
-from typing import Any
+from typing import Any, Optional
 
 from ..ai.client import AIClient
-from ..ai.prompts import CROSS_REFERENCE_PROMPT
+from ..ai.prompts import CROSS_REFERENCE_PROMPT, DEFAULT_FOCUS_CONTEXT
 from ..storage.models import AnalysisStage
 
 
@@ -18,13 +17,15 @@ class CrossReferencer:
     - Unique insights
     """
 
-    def __init__(self, ai_client: AIClient):
+    def __init__(self, ai_client: AIClient, focus_context: Optional[str] = None):
         """Initialize cross-referencer.
 
         Args:
             ai_client: AI client for Claude calls.
+            focus_context: Focus context to guide analysis.
         """
         self.ai_client = ai_client
+        self.focus_context = focus_context or DEFAULT_FOCUS_CONTEXT
 
     def _format_summaries(self, summaries: dict[str, dict[str, Any]]) -> str:
         """Format summaries for the prompt."""
@@ -75,7 +76,10 @@ class CrossReferencer:
             }
 
         formatted_summaries = self._format_summaries(summaries)
-        prompt = CROSS_REFERENCE_PROMPT.format(summaries=formatted_summaries)
+        prompt = CROSS_REFERENCE_PROMPT.format(
+            summaries=formatted_summaries,
+            focus_context=self.focus_context,
+        )
 
         result, tokens, cached = self.ai_client.call_with_json_response(
             prompt=prompt,

@@ -5,10 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from rich.progress import Progress, SpinnerColumn, TextColumn
-
 from ..ai.client import AIClient
-from ..config import AnalysisConfig, AppConfig, EnvSettings
+from ..config import AppConfig, EnvSettings, resolve_focus
 from ..storage.database import Database
 from ..storage.models import AnalysisRun, MarketGap, ProductProposal, RunStatus, Source
 from .cross_reference import CrossReferencer
@@ -44,6 +42,7 @@ class AnalysisPipeline:
         config: AppConfig,
         env: EnvSettings,
         db: Database,
+        focus_context: Optional[str] = None,
     ):
         """Initialize pipeline.
 
@@ -51,25 +50,32 @@ class AnalysisPipeline:
             config: Application configuration.
             env: Environment settings.
             db: Database instance.
+            focus_context: Custom focus context (overrides config).
         """
         self.config = config
         self.env = env
         self.db = db
 
+        # Resolve focus context
+        self.focus_context = focus_context or resolve_focus(config=config)
+
         # Initialize AI client
         self.ai_client = AIClient(env, config.analysis, db)
 
-        # Initialize stages
-        self.summarizer = Summarizer(self.ai_client, db, config.analysis.batch_size)
-        self.cross_referencer = CrossReferencer(self.ai_client)
+        # Initialize stages with focus context
+        self.summarizer = Summarizer(
+            self.ai_client, db, config.analysis.batch_size, self.focus_context
+        )
+        self.cross_referencer = CrossReferencer(self.ai_client, self.focus_context)
         self.validator = Validator(self.ai_client)
-        self.gap_analyzer = GapAnalyzer(self.ai_client)
+        self.gap_analyzer = GapAnalyzer(self.ai_client, self.focus_context)
 
-        # Proposal generator with template
+        # Proposal generator with template and focus context
         template_path = Path(config.output.template_path)
         self.proposal_generator = ProposalGenerator(
             self.ai_client,
             template_path if template_path.exists() else None,
+            self.focus_context,
         )
 
     def get_available_sources(self) -> list[Source]:
@@ -134,13 +140,14 @@ class AnalysisPipeline:
         # Validate sources
         valid_sources = self.validate_sources(sources)
 
-        # Create run record
+        # Create run record with focus description
         run = AnalysisRun(
             run_id=str(uuid.uuid4()),
             date_range_start=datetime.utcnow(),
             date_range_end=datetime.utcnow(),
             sources_used=valid_sources,
             status=RunStatus.IN_PROGRESS,
+            focus_description=self.focus_context,
         )
         self.db.create_analysis_run(run)
 

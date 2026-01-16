@@ -1,6 +1,5 @@
 """CLI interface for Product Ideas Discovery Tool."""
 
-import sys
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -9,7 +8,16 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
-from .config import ConfigError, get_db_path, get_output_dir, load_config, validate_credentials
+from .config import (
+    BUILTIN_PRESETS,
+    ConfigError,
+    get_db_path,
+    get_output_dir,
+    load_config,
+    resolve_focus,
+    validate_credentials,
+    validate_preset_names,
+)
 from .storage.database import Database
 
 # Initialize Typer app
@@ -85,6 +93,55 @@ def version() -> None:
         console.print_json(data={"version": __version__})
     else:
         console.print(f"Product Ideas Discovery Tool v{__version__}")
+
+
+@app.command()
+def presets() -> None:
+    """List all available focus presets."""
+    try:
+        app_config, _ = load_config(state.config_path)
+
+        # Collect all presets
+        all_presets = []
+
+        # Built-in presets
+        for name, preset in BUILTIN_PRESETS.items():
+            all_presets.append({
+                "name": name,
+                "description": preset.description,
+                "source": "built-in",
+                "focus_context": preset.focus_context,
+            })
+
+        # User-defined presets from config
+        for name, preset in app_config.analysis.presets.items():
+            all_presets.append({
+                "name": name,
+                "description": preset.description,
+                "source": "config",
+                "focus_context": preset.focus_context,
+            })
+
+        if state.json_output:
+            console.print_json(data={"presets": all_presets})
+        else:
+            table = Table(title="Available Focus Presets")
+            table.add_column("Name", style="cyan")
+            table.add_column("Description")
+            table.add_column("Source", style="dim")
+
+            for preset in all_presets:
+                table.add_row(
+                    preset["name"],
+                    preset["description"],
+                    preset["source"],
+                )
+
+            console.print(table)
+
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
 
 
 # ============================================================================
@@ -221,6 +278,21 @@ def status() -> None:
         cache_stats = db.get_cache_stats()
         recent_runs = db.get_recent_runs(5)
 
+        # Resolve current focus
+        current_focus = resolve_focus(config=app_config)
+        focus_source = "default"
+        focus_preset_name = None
+
+        # Determine source of focus
+        if app_config.analysis.focus:
+            focus_source = "config"
+        elif app_config.analysis.focus_preset:
+            focus_source = "preset"
+            focus_preset_name = app_config.analysis.focus_preset
+        else:
+            focus_source = "default"
+            focus_preset_name = "dev-tools"
+
         if state.json_output:
             console.print_json(
                 data={
@@ -230,12 +302,18 @@ def status() -> None:
                     },
                     "scraped_data": source_stats,
                     "cache": cache_stats,
+                    "focus": {
+                        "description": current_focus,
+                        "source": focus_source,
+                        "preset_name": focus_preset_name,
+                    },
                     "recent_runs": [
                         {
                             "run_id": r.run_id,
                             "status": r.status.value,
                             "created_at": r.created_at.isoformat(),
                             "output": r.final_output_path,
+                            "focus_description": r.focus_description,
                         }
                         for r in recent_runs
                     ],
@@ -265,6 +343,15 @@ def status() -> None:
                 console.print(f"  Cache size: {total_size / 1024:.1f} KB")
             else:
                 console.print("  No cached data")
+
+            # Active Focus
+            console.print("\n[cyan]Active Focus:[/cyan]")
+            if focus_preset_name:
+                console.print(f"  {focus_preset_name} ({focus_source})")
+            else:
+                # Show truncated custom focus
+                focus_display = current_focus[:50] + "..." if len(current_focus) > 50 else current_focus
+                console.print(f"  \"{focus_display}\" ({focus_source})")
 
             # Recent runs
             console.print("\n[cyan]Recent Runs:[/cyan]")
@@ -584,6 +671,20 @@ def analyze(
             help="Run specific stage only: summarize, cross_reference, validate, gaps",
         ),
     ] = None,
+    focus: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus",
+            help="Custom focus description for analysis",
+        ),
+    ] = None,
+    focus_preset: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus-preset",
+            help="Preset focus category to use",
+        ),
+    ] = None,
 ) -> None:
     """Run analysis pipeline on scraped data."""
     from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -596,6 +697,32 @@ def analyze(
         app_config, env = load_config(state.config_path)
         db = Database(get_db_path(app_config))
         db.init_db()
+
+        # Validate mutual exclusivity of focus options
+        if focus and focus_preset:
+            error_console.print("[red]Error: --focus and --focus-preset are mutually exclusive. Use one or the other.[/red]")
+            raise typer.Exit(2)
+
+        # Validate preset names (no conflicts with built-in)
+        preset_errors = validate_preset_names(app_config)
+        if preset_errors:
+            for err in preset_errors:
+                error_console.print(f"[red]{err}[/red]")
+            raise typer.Exit(2)
+
+        # Resolve focus context
+        resolved_focus = None
+        try:
+            resolved_focus = resolve_focus(focus, focus_preset, app_config)
+            # Handle empty focus warning
+            if focus and not focus.strip():
+                console.print("[yellow]Warning: Empty focus description provided. Using default 'dev-tools' preset.[/yellow]")
+            # Handle truncation warning
+            elif focus and len(focus) > 1000:
+                console.print("[yellow]Warning: Focus description truncated to 1000 characters.[/yellow]")
+        except ConfigError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(2)
 
         # Validate API key
         cred_errors = validate_credentials(env)
@@ -616,7 +743,7 @@ def analyze(
             }
             source_list = [source_map[n] for n in source_names if n in source_map]
 
-        pipeline = AnalysisPipeline(app_config, env, db)
+        pipeline = AnalysisPipeline(app_config, env, db, focus_context=resolved_focus)
         use_cache = not no_cache
 
         if stage:
@@ -736,6 +863,20 @@ def run(
             help="Disable cache for this run",
         ),
     ] = False,
+    focus: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus",
+            help="Custom focus description for analysis",
+        ),
+    ] = None,
+    focus_preset: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus-preset",
+            help="Preset focus category to use",
+        ),
+    ] = None,
 ) -> None:
     """Run full pipeline: scrape → analyze → generate report."""
     from pathlib import Path
@@ -751,6 +892,47 @@ def run(
         app_config, env = load_config(state.config_path)
         db = Database(get_db_path(app_config))
         db.init_db()
+
+        # Validate mutual exclusivity of focus options
+        if focus and focus_preset:
+            error_console.print("[red]Error: --focus and --focus-preset are mutually exclusive. Use one or the other.[/red]")
+            raise typer.Exit(2)
+
+        # Validate preset names (no conflicts with built-in)
+        preset_errors = validate_preset_names(app_config)
+        if preset_errors:
+            for err in preset_errors:
+                error_console.print(f"[red]{err}[/red]")
+            raise typer.Exit(2)
+
+        # Resolve focus context
+        resolved_focus = None
+        focus_display = None
+        try:
+            resolved_focus = resolve_focus(focus, focus_preset, app_config)
+            # Handle empty focus warning
+            if focus and not focus.strip():
+                console.print("[yellow]Warning: Empty focus description provided. Using default 'dev-tools' preset.[/yellow]")
+                focus_display = "dev-tools (default)"
+            # Handle truncation warning
+            elif focus and len(focus) > 1000:
+                console.print("[yellow]Warning: Focus description truncated to 1000 characters.[/yellow]")
+                focus_display = f"\"{resolved_focus[:50]}...\" (custom, truncated)"
+            elif focus:
+                focus_display = f"\"{resolved_focus[:50]}...\"" if len(resolved_focus) > 50 else f"\"{resolved_focus}\""
+            elif focus_preset:
+                focus_display = f"{focus_preset} (preset)"
+            else:
+                # From config or default
+                if app_config.analysis.focus:
+                    focus_display = f"\"{resolved_focus[:50]}...\" (config)" if len(resolved_focus) > 50 else f"\"{resolved_focus}\" (config)"
+                elif app_config.analysis.focus_preset:
+                    focus_display = f"{app_config.analysis.focus_preset} (config preset)"
+                else:
+                    focus_display = "dev-tools (default)"
+        except ConfigError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(2)
 
         # Validate credentials
         cred_errors = validate_credentials(env)
@@ -780,6 +962,7 @@ def run(
         if not state.quiet:
             console.print("\n[bold]Product Idea Discovery Tool[/bold]")
             console.print("━" * 40)
+            console.print(f"[cyan]Active Focus:[/cyan] {focus_display}")
 
         # Phase 1: Scrape (unless skipped)
         if not skip_scrape:
@@ -825,7 +1008,7 @@ def run(
         else:
             source_list = [source_map[n] for n in source_names if n in source_map]
 
-        pipeline = AnalysisPipeline(app_config, env, db)
+        pipeline = AnalysisPipeline(app_config, env, db, focus_context=resolved_focus)
         use_cache = not no_cache
 
         with Progress(
@@ -934,17 +1117,78 @@ def generate(
             help="Disable cache",
         ),
     ] = False,
+    focus: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus",
+            help="Custom focus description for analysis",
+        ),
+    ] = None,
+    focus_preset: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus-preset",
+            help="Preset focus category to use",
+        ),
+    ] = None,
+    from_report: Annotated[
+        Optional[str],
+        typer.Option(
+            "--from-report",
+            help="Path to existing report to load gaps from",
+        ),
+    ] = None,
+    gap: Annotated[
+        Optional[str],
+        typer.Option(
+            "--gap",
+            "-g",
+            help="Gap number(s) to generate proposals for (comma-separated, e.g., '1,3,5')",
+        ),
+    ] = None,
 ) -> None:
-    """Generate proposals from existing analysis data."""
+    """Generate proposals from existing analysis data or a specific gap from a report."""
     from pathlib import Path
 
     from .analysis.pipeline import AnalysisPipeline, PipelineError
-    from .output.renderer import ReportRenderer, validate_template
+    from .analysis.proposal_generator import ProposalGenerator
+    from .output.renderer import ReportRenderer, load_gaps_from_report, validate_template
 
     try:
         app_config, env = load_config(state.config_path)
         db = Database(get_db_path(app_config))
         db.init_db()
+
+        # Validate mutual exclusivity of focus options
+        if focus and focus_preset:
+            error_console.print("[red]Error: --focus and --focus-preset are mutually exclusive. Use one or the other.[/red]")
+            raise typer.Exit(2)
+
+        # Validate --gap requires --from-report
+        if gap and not from_report:
+            error_console.print("[red]Error: --gap requires --from-report to specify which report to load gaps from.[/red]")
+            raise typer.Exit(2)
+
+        # Validate preset names (no conflicts with built-in)
+        preset_errors = validate_preset_names(app_config)
+        if preset_errors:
+            for err in preset_errors:
+                error_console.print(f"[red]{err}[/red]")
+            raise typer.Exit(2)
+
+        # Resolve focus context
+        resolved_focus = None
+        try:
+            resolved_focus = resolve_focus(focus, focus_preset, app_config)
+            # Handle empty focus warning
+            if focus and not focus.strip():
+                console.print("[yellow]Warning: Empty focus description provided. Using default 'dev-tools' preset.[/yellow]")
+            # Handle truncation warning
+            elif focus and len(focus) > 1000:
+                console.print("[yellow]Warning: Focus description truncated to 1000 characters.[/yellow]")
+        except ConfigError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(2)
 
         # Validate API key
         cred_errors = validate_credentials(env)
@@ -962,37 +1206,132 @@ def generate(
                     error_console.print(f"[red]Template error: {err}[/red]")
                 raise typer.Exit(2)
 
-        pipeline = AnalysisPipeline(app_config, env, db)
-        use_cache = not no_cache
-
-        if not state.quiet:
-            console.print("Generating proposals from cached analysis...")
-
-        # Run full pipeline (will use cache for earlier stages)
-        analysis_run, gaps, proposals = pipeline.run(
-            use_cache=use_cache,
-            top_n=top_n,
-        )
-
-        # Render output
         output_dir = get_output_dir(app_config)
-        renderer = ReportRenderer(db, output_dir)
 
-        report_path = renderer.render(
-            analysis_run,
-            gaps,
-            proposals,
-            filename=Path(output).name if output else None,
-        )
+        # Mode 1: Generate from existing report with specific gap(s)
+        if from_report:
+            report_path = Path(from_report)
+            if not report_path.exists():
+                error_console.print(f"[red]Error: Report file not found: {report_path}[/red]")
+                raise typer.Exit(2)
 
-        if state.json_output:
-            json_result = renderer.render_json(analysis_run, gaps, proposals)
-            json_result["report_path"] = str(report_path)
-            console.print_json(data=json_result)
-        else:
+            try:
+                all_gaps = load_gaps_from_report(report_path)
+            except (FileNotFoundError, ValueError) as e:
+                error_console.print(f"[red]Error loading report: {e}[/red]")
+                raise typer.Exit(2)
+
+            if not all_gaps:
+                error_console.print("[red]Error: No gaps found in the report.[/red]")
+                raise typer.Exit(2)
+
+            # Select specific gaps if --gap is provided
+            if gap:
+                try:
+                    gap_indices = [int(g.strip()) for g in gap.split(",")]
+                except ValueError:
+                    error_console.print("[red]Error: --gap must be comma-separated numbers (e.g., '1,3,5')[/red]")
+                    raise typer.Exit(2)
+
+                selected_gaps = []
+                for idx in gap_indices:
+                    if idx < 1 or idx > len(all_gaps):
+                        error_console.print(f"[yellow]Warning: Gap {idx} not found (report has {len(all_gaps)} gaps). Skipping.[/yellow]")
+                    else:
+                        selected_gaps.append(all_gaps[idx - 1])
+
+                if not selected_gaps:
+                    error_console.print("[red]Error: No valid gaps selected.[/red]")
+                    raise typer.Exit(2)
+
+                gaps_to_process = selected_gaps
+            else:
+                # Use all gaps from report, limited by top_n
+                gaps_to_process = all_gaps[:top_n]
+
             if not state.quiet:
-                console.print(f"[green]Generated {len(proposals)} proposals[/green]")
-                console.print(f"Report saved to: {report_path}")
+                console.print(f"Loaded {len(all_gaps)} gaps from report")
+                console.print(f"Generating proposals for {len(gaps_to_process)} gap(s)...")
+
+            # Initialize AI client and proposal generator
+            from .ai.client import AIClient
+
+            ai_client = AIClient(env, app_config.analysis, db)
+            proposal_generator = ProposalGenerator(
+                ai_client,
+                template_path if template_path.exists() else None,
+                resolved_focus,
+            )
+
+            # Generate proposals
+            proposals = proposal_generator.generate_proposals(
+                gaps_to_process,
+                top_n=len(gaps_to_process),
+                use_cache=not no_cache,
+            )
+
+            # Create a minimal run record for the report
+            from datetime import datetime
+            from .storage.models import AnalysisRun, RunStatus, Source
+
+            analysis_run = AnalysisRun(
+                run_id=f"gap-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+                sources_used=[],
+                status=RunStatus.COMPLETED,
+                focus_description=resolved_focus,
+            )
+
+            # Render output
+            renderer = ReportRenderer(db, output_dir)
+            new_report_path = renderer.render(
+                analysis_run,
+                gaps_to_process,
+                proposals,
+                filename=Path(output).name if output else None,
+            )
+
+            if state.json_output:
+                json_result = renderer.render_json(analysis_run, gaps_to_process, proposals)
+                json_result["report_path"] = str(new_report_path)
+                json_result["source_report"] = str(report_path)
+                console.print_json(data=json_result)
+            else:
+                if not state.quiet:
+                    console.print(f"[green]Generated {len(proposals)} proposal(s) from gap(s)[/green]")
+                    console.print(f"Report saved to: {new_report_path}")
+
+        # Mode 2: Run full pipeline (original behavior)
+        else:
+            pipeline = AnalysisPipeline(app_config, env, db, focus_context=resolved_focus)
+            use_cache = not no_cache
+
+            if not state.quiet:
+                console.print("Generating proposals from cached analysis...")
+
+            # Run full pipeline (will use cache for earlier stages)
+            analysis_run, gaps, proposals = pipeline.run(
+                use_cache=use_cache,
+                top_n=top_n,
+            )
+
+            # Render output
+            renderer = ReportRenderer(db, output_dir)
+
+            report_path = renderer.render(
+                analysis_run,
+                gaps,
+                proposals,
+                filename=Path(output).name if output else None,
+            )
+
+            if state.json_output:
+                json_result = renderer.render_json(analysis_run, gaps, proposals)
+                json_result["report_path"] = str(report_path)
+                console.print_json(data=json_result)
+            else:
+                if not state.quiet:
+                    console.print(f"[green]Generated {len(proposals)} proposals[/green]")
+                    console.print(f"Report saved to: {report_path}")
 
     except PipelineError as e:
         error_console.print(f"[red]Error: {e}[/red]")

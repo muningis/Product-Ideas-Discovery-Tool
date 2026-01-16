@@ -1,6 +1,11 @@
 """Prompt templates for AI analysis pipeline."""
 
+# Default focus context used when no focus is specified
+DEFAULT_FOCUS_CONTEXT = "Focus on developer tools, APIs, SDKs, CLI tools, libraries, and technical infrastructure. Target users are software developers and technical teams."
+
 SUMMARIZE_PROMPT = """Analyze the following content from {source} and extract key themes, pain points, and feature requests.
+
+{focus_context}
 
 Content to analyze:
 {content}
@@ -43,6 +48,8 @@ Focus on:
 Be specific and include direct quotes where relevant."""
 
 CROSS_REFERENCE_PROMPT = """Cross-reference the following summaries from different sources to identify common patterns and validate findings.
+
+{focus_context}
 
 Source Summaries:
 {summaries}
@@ -136,11 +143,12 @@ Be rigorous - it's better to flag uncertain findings than to include weak claims
 
 GAP_ANALYSIS_PROMPT = """Based on the validated findings, identify market gaps and unmet needs.
 
+{focus_context}
+
 Validated Findings:
 {validated_findings}
 
 Market Context:
-- Focus on consumer utility applications
 - Consider existing solutions and their shortcomings
 - Look for underserved user segments
 
@@ -184,6 +192,8 @@ Prioritize gaps with:
 - Viable opportunity for a new product"""
 
 PROPOSAL_PROMPT = """Generate a detailed product proposal for the following market gap:
+
+{focus_context}
 
 Market Gap:
 {gap}

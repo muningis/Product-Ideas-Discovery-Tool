@@ -72,6 +72,15 @@ analysis:
   max_tokens: 4096
   temperature: 0.7
   batch_size: 50
+  # Focus configuration (optional)
+  focus_preset: dev-tools  # Use a built-in preset
+  # Or use a custom focus description:
+  # focus: "Focus on mobile apps for pet owners"
+  # Define custom presets:
+  presets:
+    pet-apps:
+      description: "Apps for pet owners"
+      focus_context: "Focus on mobile apps for pet care, vet appointments, and pet communities"
 
 output:
   output_dir: reports
@@ -97,7 +106,36 @@ product-ideas run \
   --days 60 \
   --top-n 5 \
   --output my-report.md
+
+# With custom focus
+product-ideas run --focus "Focus on apps for remote workers"
+
+# With a built-in preset
+product-ideas run --focus-preset consumer-lifestyle
 ```
+
+### Custom Discovery Focus
+
+Control what types of product ideas the tool discovers:
+
+```bash
+# List available presets
+product-ideas presets
+
+# Use a built-in preset
+product-ideas run --focus-preset consumer-lifestyle
+product-ideas run --focus-preset group-coordination
+product-ideas run --focus-preset everyday-problems
+
+# Use a custom focus description
+product-ideas run --focus "Focus on tools for freelance designers"
+```
+
+Built-in presets:
+- `dev-tools`: Developer tools, APIs, SDKs, CLI tools, libraries (default)
+- `consumer-lifestyle`: Mobile/web apps for entertainment, hobbies, fitness
+- `group-coordination`: Tools for teams, families, friends coordinating activities
+- `everyday-problems`: Apps solving household, organization, budgeting challenges
 
 ### Individual Commands
 
@@ -133,6 +171,12 @@ product-ideas generate --top-n 5
 
 # Use custom template
 product-ideas generate --template my-template.md
+
+# Generate proposal for a specific gap from an existing report
+product-ideas generate --from-report output/report-2026-01-16_13-21-02.md --gap 5
+
+# Generate proposals for multiple specific gaps
+product-ideas generate --from-report output/report-2026-01-16_13-21-02.md --gap 1,3,5
 ```
 
 #### Utilities

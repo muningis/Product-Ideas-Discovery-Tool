@@ -65,12 +65,48 @@ class ScrapingConfig(BaseModel):
     hackernews: HackerNewsConfig = Field(default_factory=HackerNewsConfig)
 
 
+class FocusPreset(BaseModel):
+    """A named, reusable focus configuration for discovery analysis."""
+
+    name: str = Field(..., min_length=1, max_length=50)
+    description: str = Field(..., min_length=1, max_length=200)
+    focus_context: str = Field(..., min_length=1, max_length=1000)
+
+
+# Built-in presets that ship with the tool (immutable)
+BUILTIN_PRESETS: dict[str, FocusPreset] = {
+    "dev-tools": FocusPreset(
+        name="dev-tools",
+        description="Developer tools and technical products",
+        focus_context="Focus on developer tools, APIs, SDKs, CLI tools, libraries, and technical infrastructure. Target users are software developers and technical teams.",
+    ),
+    "consumer-lifestyle": FocusPreset(
+        name="consumer-lifestyle",
+        description="Mobile/web apps for daily life",
+        focus_context="Focus on mobile and web apps for entertainment, hobbies, fitness, social activities, and daily life enhancement. Target users are everyday consumers looking for useful or enjoyable apps.",
+    ),
+    "group-coordination": FocusPreset(
+        name="group-coordination",
+        description="Tools for group activities",
+        focus_context="Focus on tools that help groups of people coordinate shared activities, events, schedules, and collaborative tasks. Target users are friends, families, teams, or communities doing things together.",
+    ),
+    "everyday-problems": FocusPreset(
+        name="everyday-problems",
+        description="Apps solving daily challenges",
+        focus_context="Focus on apps solving common daily challenges: household management, personal organization, errands, budgeting, and life admin. Target users are busy individuals seeking practical solutions.",
+    ),
+}
+
+
 class AnalysisConfig(BaseModel):
     """Analysis pipeline configuration."""
 
     model: str = "claude-sonnet-4-20250514"
     batch_size: int = 30
     validation_passes: int = 1
+    focus: Optional[str] = Field(default=None, description="Custom focus description (free-form)")
+    focus_preset: Optional[str] = Field(default=None, description="Preset name to use")
+    presets: dict[str, FocusPreset] = Field(default_factory=dict, description="User-defined presets")
 
 
 class OutputConfig(BaseModel):
@@ -195,3 +231,110 @@ def get_output_dir(config: AppConfig) -> Path:
 def get_template_path(config: AppConfig) -> Path:
     """Get template file path."""
     return Path(config.output.template_path)
+
+
+def validate_preset_names(config: AppConfig) -> list[str]:
+    """Validate that user-defined preset names don't conflict with built-in presets.
+
+    Args:
+        config: The application configuration.
+
+    Returns:
+        List of error messages (empty if no conflicts).
+    """
+    errors = []
+    for preset_name in config.analysis.presets.keys():
+        if preset_name in BUILTIN_PRESETS:
+            errors.append(
+                f"User-defined preset '{preset_name}' conflicts with built-in preset. "
+                f"Please rename your custom preset in config.yaml."
+            )
+    return errors
+
+
+def get_preset(name: str, config: Optional[AppConfig] = None) -> FocusPreset:
+    """Look up a preset by name from built-in and user-defined presets.
+
+    Args:
+        name: The preset name to look up.
+        config: Optional AppConfig to check for user-defined presets.
+
+    Returns:
+        The FocusPreset matching the name.
+
+    Raises:
+        ConfigError: If the preset name is not found.
+    """
+    # Check built-in presets first
+    if name in BUILTIN_PRESETS:
+        return BUILTIN_PRESETS[name]
+
+    # Check user-defined presets if config provided
+    if config and name in config.analysis.presets:
+        return config.analysis.presets[name]
+
+    # Build list of available presets for error message
+    available = list(BUILTIN_PRESETS.keys())
+    if config:
+        available.extend(config.analysis.presets.keys())
+
+    raise ConfigError(
+        f"Unknown preset '{name}'. Available presets:\n"
+        + "\n".join(f"  - {p}" for p in sorted(available))
+    )
+
+
+def resolve_focus(
+    cli_focus: Optional[str] = None,
+    cli_preset: Optional[str] = None,
+    config: Optional[AppConfig] = None,
+) -> str:
+    """Resolve the focus description from CLI flags, config, or default.
+
+    Resolution order (highest to lowest priority):
+    1. CLI --focus flag (explicit focus description)
+    2. CLI --focus-preset flag (preset name)
+    3. Config analysis.focus (custom focus description)
+    4. Config analysis.focus_preset (preset name)
+    5. Default "dev-tools" preset
+
+    Args:
+        cli_focus: Focus description from CLI --focus flag.
+        cli_preset: Preset name from CLI --focus-preset flag.
+        config: Application configuration.
+
+    Returns:
+        The resolved focus context string.
+
+    Raises:
+        ConfigError: If a specified preset doesn't exist.
+    """
+    # CLI --focus takes highest priority
+    if cli_focus:
+        # Handle empty/whitespace focus
+        if not cli_focus.strip():
+            return get_preset("dev-tools").focus_context
+        # Truncate if too long
+        if len(cli_focus) > 1000:
+            return cli_focus[:1000]
+        return cli_focus
+
+    # CLI --focus-preset is next
+    if cli_preset:
+        return get_preset(cli_preset, config).focus_context
+
+    # Config focus field
+    if config and config.analysis.focus:
+        focus = config.analysis.focus
+        if not focus.strip():
+            return get_preset("dev-tools").focus_context
+        if len(focus) > 1000:
+            return focus[:1000]
+        return focus
+
+    # Config focus_preset field
+    if config and config.analysis.focus_preset:
+        return get_preset(config.analysis.focus_preset, config).focus_context
+
+    # Default to dev-tools preset
+    return get_preset("dev-tools").focus_context
