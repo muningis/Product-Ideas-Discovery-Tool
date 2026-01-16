@@ -1,0 +1,1006 @@
+"""CLI interface for Product Ideas Discovery Tool."""
+
+import sys
+from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import __version__
+from .config import ConfigError, get_db_path, get_output_dir, load_config, validate_credentials
+from .storage.database import Database
+
+# Initialize Typer app
+app = typer.Typer(
+    name="product-ideas",
+    help="CLI tool to discover product ideas by analyzing market gaps from ProductHunt, Reddit, Twitter/X, and HackerNews",
+    add_completion=False,
+)
+
+# Rich console for styled output
+console = Console()
+error_console = Console(stderr=True)
+
+# Global state
+class State:
+    """Global CLI state."""
+
+    config_path: Optional[str] = None
+    json_output: bool = False
+    verbose: bool = False
+    quiet: bool = False
+
+
+state = State()
+
+
+# Callback for global options
+@app.callback()
+def main(
+    config: Annotated[
+        Optional[str],
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to configuration file",
+        ),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option(
+            "--json",
+            help="Output in JSON format",
+        ),
+    ] = False,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="Enable verbose logging",
+        ),
+    ] = False,
+    quiet: Annotated[
+        bool,
+        typer.Option(
+            "--quiet",
+            "-q",
+            help="Suppress non-error output",
+        ),
+    ] = False,
+) -> None:
+    """Product Ideas Discovery Tool - Find market gaps and generate product proposals."""
+    state.config_path = config
+    state.json_output = json_output
+    state.verbose = verbose
+    state.quiet = quiet
+
+
+@app.command()
+def version() -> None:
+    """Show version information."""
+    if state.json_output:
+        console.print_json(data={"version": __version__})
+    else:
+        console.print(f"Product Ideas Discovery Tool v{__version__}")
+
+
+# ============================================================================
+# Cache subcommand group
+# ============================================================================
+cache_app = typer.Typer(help="Manage analysis cache")
+app.add_typer(cache_app, name="cache")
+
+
+@cache_app.command("clear")
+def cache_clear(
+    stage: Annotated[
+        Optional[str],
+        typer.Option(
+            "--stage",
+            "-s",
+            help="Clear specific stage only: summarize, cross_reference, validate, gaps, proposal",
+        ),
+    ] = None,
+) -> None:
+    """Clear analysis cache."""
+    from .storage.models import AnalysisStage
+
+    try:
+        app_config, _ = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        stage_enum = None
+        if stage:
+            try:
+                stage_enum = AnalysisStage(stage)
+            except ValueError:
+                error_console.print(f"[red]Invalid stage: {stage}[/red]")
+                error_console.print(
+                    "Valid stages: summarize, cross_reference, validate, gaps, proposal"
+                )
+                raise typer.Exit(1)
+
+        deleted = db.clear_cache(stage_enum)
+
+        if state.json_output:
+            console.print_json(data={"cleared": deleted, "stage": stage})
+        else:
+            if not state.quiet:
+                console.print(f"[green]Cache cleared successfully.[/green]")
+                console.print(f"  Removed: {deleted} cached entries")
+
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+@cache_app.command("stats")
+def cache_stats() -> None:
+    """Show cache statistics."""
+    try:
+        app_config, _ = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        stats = db.get_cache_stats()
+
+        if state.json_output:
+            console.print_json(data=stats)
+        else:
+            if not stats:
+                console.print("Cache is empty.")
+                return
+
+            table = Table(title="Cache Statistics")
+            table.add_column("Stage", style="cyan")
+            table.add_column("Entries", justify="right")
+            table.add_column("Size", justify="right")
+
+            total_count = 0
+            total_size = 0
+
+            for stage_name, data in stats.items():
+                count = data["count"]
+                size = data["size"]
+                total_count += count
+                total_size += size
+                table.add_row(
+                    stage_name,
+                    str(count),
+                    f"{size / 1024:.1f} KB" if size > 0 else "0 KB",
+                )
+
+            table.add_row(
+                "─" * 15,
+                "─" * 5,
+                "─" * 10,
+            )
+            table.add_row(
+                "[bold]Total[/bold]",
+                f"[bold]{total_count}[/bold]",
+                f"[bold]{total_size / 1024:.1f} KB[/bold]",
+            )
+
+            console.print(table)
+
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ============================================================================
+# Status command
+# ============================================================================
+@app.command()
+def status() -> None:
+    """Show current state of database and cache."""
+    try:
+        app_config, _ = load_config(state.config_path)
+        db_path = get_db_path(app_config)
+        db = Database(db_path)
+        db.init_db()
+
+        # Gather stats
+        db_size = db.get_database_size()
+
+        from .storage.models import Source
+
+        source_stats = {}
+        for source in Source:
+            count = db.get_raw_post_count(source)
+            last_scrape = db.get_last_scrape_date(source)
+            source_stats[source.value] = {
+                "count": count,
+                "last_scrape": last_scrape.isoformat() if last_scrape else None,
+            }
+
+        cache_stats = db.get_cache_stats()
+        recent_runs = db.get_recent_runs(5)
+
+        if state.json_output:
+            console.print_json(
+                data={
+                    "database": {
+                        "path": db_path,
+                        "size_bytes": db_size,
+                    },
+                    "scraped_data": source_stats,
+                    "cache": cache_stats,
+                    "recent_runs": [
+                        {
+                            "run_id": r.run_id,
+                            "status": r.status.value,
+                            "created_at": r.created_at.isoformat(),
+                            "output": r.final_output_path,
+                        }
+                        for r in recent_runs
+                    ],
+                }
+            )
+        else:
+            console.print("\n[bold]Product Idea Discovery Tool - Status[/bold]")
+            console.print("━" * 40)
+
+            # Database info
+            console.print(f"\n[cyan]Database:[/cyan] {db_path}")
+            console.print(f"  Size: {db_size / 1024 / 1024:.2f} MB")
+
+            # Scraped data
+            console.print("\n[cyan]Scraped Data:[/cyan]")
+            for source, data in source_stats.items():
+                last = data["last_scrape"][:10] if data["last_scrape"] else "never"
+                console.print(f"  {source:12} {data['count']:>5} items (last: {last})")
+
+            # Cache
+            console.print("\n[cyan]Analysis Cache:[/cyan]")
+            if cache_stats:
+                total_cached = sum(s["count"] for s in cache_stats.values())
+                total_size = sum(s["size"] for s in cache_stats.values())
+                console.print(f"  Cached stages: {len(cache_stats)}")
+                console.print(f"  Total entries: {total_cached}")
+                console.print(f"  Cache size: {total_size / 1024:.1f} KB")
+            else:
+                console.print("  No cached data")
+
+            # Recent runs
+            console.print("\n[cyan]Recent Runs:[/cyan]")
+            if recent_runs:
+                for run in recent_runs[:3]:
+                    status_color = (
+                        "green" if run.status.value == "completed" else "yellow"
+                    )
+                    console.print(
+                        f"  {run.run_id[:8]}... | {run.created_at.strftime('%Y-%m-%d')} | "
+                        f"[{status_color}]{run.status.value}[/{status_color}]"
+                    )
+            else:
+                console.print("  No runs yet")
+
+            console.print()
+
+    except FileNotFoundError:
+        error_console.print("[red]Database not found.[/red]")
+        raise typer.Exit(1)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ============================================================================
+# Export command
+# ============================================================================
+@app.command()
+def export(
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            "-f",
+            help="Output format: json, csv",
+        ),
+    ] = "json",
+    output: Annotated[
+        Optional[str],
+        typer.Option(
+            "--output",
+            "-o",
+            help="Output file path",
+        ),
+    ] = None,
+    sources: Annotated[
+        Optional[str],
+        typer.Option(
+            "--sources",
+            "-s",
+            help="Filter by sources (comma-separated)",
+        ),
+    ] = None,
+    content_type: Annotated[
+        Optional[str],
+        typer.Option(
+            "--type",
+            "-t",
+            help="Filter by content type",
+        ),
+    ] = None,
+) -> None:
+    """Export scraped data to file."""
+    import csv
+    import json
+    from datetime import datetime
+
+    from .storage.models import ContentType, Source
+
+    try:
+        app_config, _ = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Parse filters
+        source_filter = None
+        if sources:
+            source_list = [s.strip() for s in sources.split(",")]
+            # Map short names to Source enum
+            source_map = {
+                "ph": Source.PRODUCTHUNT,
+                "producthunt": Source.PRODUCTHUNT,
+                "reddit": Source.REDDIT,
+                "twitter": Source.TWITTER,
+                "hn": Source.HACKERNEWS,
+                "hackernews": Source.HACKERNEWS,
+            }
+            source_filter = [source_map.get(s.lower()) for s in source_list if s.lower() in source_map]
+
+        type_filter = None
+        if content_type:
+            try:
+                type_filter = ContentType(content_type)
+            except ValueError:
+                error_console.print(f"[red]Invalid content type: {content_type}[/red]")
+                raise typer.Exit(1)
+
+        # Get data
+        if source_filter:
+            all_content = []
+            for src in source_filter:
+                all_content.extend(db.get_normalized_content(source=src, content_type=type_filter))
+        else:
+            all_content = db.get_normalized_content(content_type=type_filter)
+
+        # Determine output path
+        if output is None:
+            timestamp = datetime.now().strftime("%Y-%m-%d")
+            output = f"export-{timestamp}.{format}"
+
+        output_path = Path(output)
+
+        # Export
+        if format == "json":
+            data = [
+                {
+                    "id": c.id,
+                    "source": c.source.value,
+                    "content_type": c.content_type.value,
+                    "title": c.title,
+                    "body": c.body,
+                    "engagement_score": c.engagement_score,
+                    "external_url": c.external_url,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                }
+                for c in all_content
+            ]
+            with open(output_path, "w") as f:
+                json.dump(data, f, indent=2)
+
+        elif format == "csv":
+            with open(output_path, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(
+                    [
+                        "id",
+                        "source",
+                        "content_type",
+                        "title",
+                        "body",
+                        "engagement_score",
+                        "external_url",
+                        "created_at",
+                    ]
+                )
+                for c in all_content:
+                    writer.writerow(
+                        [
+                            c.id,
+                            c.source.value,
+                            c.content_type.value,
+                            c.title,
+                            c.body,
+                            c.engagement_score,
+                            c.external_url,
+                            c.created_at.isoformat() if c.created_at else "",
+                        ]
+                    )
+        else:
+            error_console.print(f"[red]Unsupported format: {format}[/red]")
+            raise typer.Exit(1)
+
+        if state.json_output:
+            console.print_json(
+                data={
+                    "format": format,
+                    "records": len(all_content),
+                    "output": str(output_path),
+                }
+            )
+        else:
+            if not state.quiet:
+                console.print(f"[green]Exported {len(all_content)} records to {output_path}[/green]")
+
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ============================================================================
+# Scrape command
+# ============================================================================
+@app.command()
+def scrape(
+    sources: Annotated[
+        Optional[str],
+        typer.Option(
+            "--sources",
+            "-s",
+            help="Sources to scrape (comma-separated): producthunt,reddit,twitter,hackernews or 'all'",
+        ),
+    ] = "all",
+    days: Annotated[
+        int,
+        typer.Option(
+            "--days",
+            "-d",
+            help="Number of days to look back",
+        ),
+    ] = 90,
+    limit: Annotated[
+        Optional[int],
+        typer.Option(
+            "--limit",
+            "-l",
+            help="Maximum items to scrape per source",
+        ),
+    ] = None,
+) -> None:
+    """Scrape data from specified sources."""
+    from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
+
+    from .scrapers import get_all_scrapers, get_scraper, parse_sources
+    from .storage.models import Source
+
+    try:
+        app_config, env = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Validate credentials
+        cred_errors = validate_credentials(env)
+        if cred_errors and not state.quiet:
+            for err in cred_errors:
+                console.print(f"[yellow]Warning: {err}[/yellow]")
+
+        # Parse sources
+        source_names = parse_sources(sources) if sources else ["all"]
+
+        if "all" in source_names:
+            scrapers = get_all_scrapers(app_config.scraping, db)
+        else:
+            scrapers = {}
+            for name in source_names:
+                try:
+                    scrapers[name] = get_scraper(name, app_config.scraping, db)
+                except ValueError as e:
+                    error_console.print(f"[red]Error: {e}[/red]")
+                    raise typer.Exit(1)
+
+        results = {}
+
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            console=console,
+            disable=state.quiet,
+        ) as progress:
+            overall_task = progress.add_task("Scraping sources...", total=len(scrapers))
+
+            for name, scraper in scrapers.items():
+                progress.update(overall_task, description=f"Scraping {name}...")
+
+                try:
+                    total, new_count = scraper.scrape_and_store(days_back=days, max_items=limit)
+                    results[name] = {"success": True, "count": total, "new": new_count}
+                except Exception as e:
+                    results[name] = {"success": False, "error": str(e)}
+                    if state.verbose:
+                        error_console.print(f"[red]Error scraping {name}: {e}[/red]")
+
+                progress.advance(overall_task)
+
+        # Output results
+        if state.json_output:
+            console.print_json(data={"results": results})
+        else:
+            if not state.quiet:
+                console.print("\n[bold]Scraping Results[/bold]")
+                for name, result in results.items():
+                    if result["success"]:
+                        new_str = f" ({result.get('new', 0)} new)" if result.get('new', 0) > 0 else ""
+                        console.print(f"  [green]✓[/green] {name}: {result['count']} items{new_str}")
+                    else:
+                        console.print(f"  [red]✗[/red] {name}: {result['error']}")
+
+        # Check for failures
+        failures = [n for n, r in results.items() if not r["success"]]
+        if len(failures) == len(results):
+            raise typer.Exit(3)
+
+    except ConfigError as e:
+        error_console.print(f"[red]Configuration error: {e}[/red]")
+        raise typer.Exit(2)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(3)
+
+
+# ============================================================================
+# Analyze command
+# ============================================================================
+@app.command()
+def analyze(
+    sources: Annotated[
+        Optional[str],
+        typer.Option(
+            "--sources",
+            "-s",
+            help="Sources to analyze (comma-separated), defaults to all available",
+        ),
+    ] = None,
+    no_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Disable cache for this run",
+        ),
+    ] = False,
+    stage: Annotated[
+        Optional[str],
+        typer.Option(
+            "--stage",
+            help="Run specific stage only: summarize, cross_reference, validate, gaps",
+        ),
+    ] = None,
+) -> None:
+    """Run analysis pipeline on scraped data."""
+    from rich.progress import Progress, SpinnerColumn, TextColumn
+
+    from .analysis.pipeline import AnalysisPipeline, PipelineError
+    from .scrapers import parse_sources
+    from .storage.models import Source
+
+    try:
+        app_config, env = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Validate API key
+        cred_errors = validate_credentials(env)
+        api_key_missing = any("ANTHROPIC_API_KEY" in e for e in cred_errors)
+        if api_key_missing:
+            error_console.print("[red]Error: ANTHROPIC_API_KEY is required for analysis[/red]")
+            raise typer.Exit(2)
+
+        # Parse sources
+        source_list = None
+        if sources:
+            source_names = parse_sources(sources)
+            source_map = {
+                "producthunt": Source.PRODUCTHUNT,
+                "reddit": Source.REDDIT,
+                "twitter": Source.TWITTER,
+                "hackernews": Source.HACKERNEWS,
+            }
+            source_list = [source_map[n] for n in source_names if n in source_map]
+
+        pipeline = AnalysisPipeline(app_config, env, db)
+        use_cache = not no_cache
+
+        if stage:
+            # Run specific stage
+            if not state.quiet:
+                console.print(f"Running stage: {stage}")
+
+            result = pipeline.run_stage(stage, source_list, use_cache)
+
+            if state.json_output:
+                console.print_json(data=result)
+            else:
+                console.print(f"[green]Stage '{stage}' completed[/green]")
+                if state.verbose:
+                    console.print_json(data=result)
+        else:
+            # Run full pipeline (without proposals)
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                console=console,
+                disable=state.quiet,
+            ) as progress:
+                task = progress.add_task("Analyzing...", total=100)
+
+                def update_progress(msg: str, pct: int) -> None:
+                    progress.update(task, description=msg, completed=pct)
+
+                run, gaps, _ = pipeline.run(
+                    sources=source_list,
+                    use_cache=use_cache,
+                    top_n=0,  # Don't generate proposals
+                    progress_callback=update_progress,
+                )
+
+            if state.json_output:
+                console.print_json(data={
+                    "run_id": run.run_id,
+                    "status": run.status.value,
+                    "gaps_found": len(gaps),
+                    "tokens_used": pipeline.get_tokens_used(),
+                })
+            else:
+                if not state.quiet:
+                    console.print(f"\n[green]Analysis complete![/green]")
+                    console.print(f"  Run ID: {run.run_id}")
+                    console.print(f"  Gaps found: {len(gaps)}")
+                    console.print(f"  Tokens used: {pipeline.get_tokens_used():,}")
+
+    except PipelineError as e:
+        error_console.print(f"[red]Analysis error: {e}[/red]")
+        raise typer.Exit(4)
+    except ConfigError as e:
+        error_console.print(f"[red]Configuration error: {e}[/red]")
+        raise typer.Exit(2)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(4)
+
+
+# ============================================================================
+# Run command (full pipeline)
+# ============================================================================
+@app.command()
+def run(
+    sources: Annotated[
+        Optional[str],
+        typer.Option(
+            "--sources",
+            "-s",
+            help="Sources to use (comma-separated): producthunt,reddit,twitter,hackernews or 'all'",
+        ),
+    ] = "all",
+    days: Annotated[
+        int,
+        typer.Option(
+            "--days",
+            "-d",
+            help="Days of data to consider",
+        ),
+    ] = 90,
+    template: Annotated[
+        Optional[str],
+        typer.Option(
+            "--template",
+            "-t",
+            help="Path to custom proposal template",
+        ),
+    ] = None,
+    output: Annotated[
+        Optional[str],
+        typer.Option(
+            "--output",
+            "-o",
+            help="Output file path (defaults to reports/report-{date}.md)",
+        ),
+    ] = None,
+    top_n: Annotated[
+        int,
+        typer.Option(
+            "--top-n",
+            "-n",
+            help="Number of proposals to generate",
+        ),
+    ] = 3,
+    skip_scrape: Annotated[
+        bool,
+        typer.Option(
+            "--skip-scrape",
+            help="Skip scraping, use existing data",
+        ),
+    ] = False,
+    no_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Disable cache for this run",
+        ),
+    ] = False,
+) -> None:
+    """Run full pipeline: scrape → analyze → generate report."""
+    from pathlib import Path
+
+    from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
+
+    from .analysis.pipeline import AnalysisPipeline, PipelineError
+    from .output.renderer import ReportRenderer, validate_template
+    from .scrapers import get_all_scrapers, get_scraper, parse_sources
+    from .storage.models import Source
+
+    try:
+        app_config, env = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Validate credentials
+        cred_errors = validate_credentials(env)
+        api_key_missing = any("ANTHROPIC_API_KEY" in e for e in cred_errors)
+        if api_key_missing:
+            error_console.print("[red]Error: ANTHROPIC_API_KEY is required[/red]")
+            raise typer.Exit(2)
+
+        # Validate template if provided
+        template_path = Path(template) if template else Path(app_config.output.template_path)
+        if template_path.exists():
+            errors = validate_template(template_path)
+            if errors:
+                for err in errors:
+                    error_console.print(f"[red]Template error: {err}[/red]")
+                raise typer.Exit(2)
+
+        # Parse sources
+        source_names = parse_sources(sources) if sources else ["all"]
+        source_map = {
+            "producthunt": Source.PRODUCTHUNT,
+            "reddit": Source.REDDIT,
+            "twitter": Source.TWITTER,
+            "hackernews": Source.HACKERNEWS,
+        }
+
+        if not state.quiet:
+            console.print("\n[bold]Product Idea Discovery Tool[/bold]")
+            console.print("━" * 40)
+
+        # Phase 1: Scrape (unless skipped)
+        if not skip_scrape:
+            if not state.quiet:
+                console.print("\n[cyan]Phase 1: Scraping data...[/cyan]")
+
+            if "all" in source_names:
+                scrapers = get_all_scrapers(app_config.scraping, db)
+            else:
+                scrapers = {}
+                for name in source_names:
+                    try:
+                        scrapers[name] = get_scraper(name, app_config.scraping, db)
+                    except ValueError as e:
+                        if state.verbose:
+                            console.print(f"[yellow]Skipping {name}: {e}[/yellow]")
+
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                console=console,
+                disable=state.quiet,
+            ) as progress:
+                task = progress.add_task("Scraping...", total=len(scrapers))
+
+                for name, scraper in scrapers.items():
+                    progress.update(task, description=f"Scraping {name}...")
+                    try:
+                        scraper.scrape_and_store(days_back=days)
+                    except Exception as e:
+                        if state.verbose:
+                            error_console.print(f"[yellow]Warning: {name} scrape failed: {e}[/yellow]")
+                    progress.advance(task)
+
+        # Phase 2: Analysis
+        if not state.quiet:
+            console.print("\n[cyan]Phase 2: Analyzing data...[/cyan]")
+
+        # Map source names to enums
+        if "all" in source_names:
+            source_list = None  # Use all available
+        else:
+            source_list = [source_map[n] for n in source_names if n in source_map]
+
+        pipeline = AnalysisPipeline(app_config, env, db)
+        use_cache = not no_cache
+
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            console=console,
+            disable=state.quiet,
+        ) as progress:
+            task = progress.add_task("Analyzing...", total=100)
+
+            def update_progress(msg: str, pct: int) -> None:
+                progress.update(task, description=msg, completed=pct)
+
+            analysis_run, gaps, proposals = pipeline.run(
+                sources=source_list,
+                use_cache=use_cache,
+                top_n=top_n,
+                progress_callback=update_progress,
+            )
+
+        # Phase 3: Generate Report
+        if not state.quiet:
+            console.print("\n[cyan]Phase 3: Generating report...[/cyan]")
+
+        output_dir = get_output_dir(app_config)
+        renderer = ReportRenderer(db, output_dir)
+
+        report_path = renderer.render(
+            analysis_run,
+            gaps,
+            proposals,
+            filename=Path(output).name if output else None,
+        )
+
+        # Update run with output path
+        db.update_analysis_run(analysis_run.run_id, final_output_path=str(report_path))
+
+        # Output results
+        if state.json_output:
+            json_result = renderer.render_json(analysis_run, gaps, proposals)
+            json_result["report_path"] = str(report_path)
+            json_result["tokens_used"] = pipeline.get_tokens_used()
+            console.print_json(data=json_result)
+        else:
+            if not state.quiet:
+                console.print(f"\n[green]✓ Pipeline complete![/green]")
+                console.print(f"\n[bold]Results:[/bold]")
+                console.print(f"  Market gaps identified: {len(gaps)}")
+                console.print(f"  Proposals generated: {len(proposals)}")
+                console.print(f"  Tokens used: {pipeline.get_tokens_used():,}")
+                console.print(f"\n  Report saved to: [cyan]{report_path}[/cyan]")
+
+                # Show top proposal summary
+                if proposals:
+                    console.print(f"\n[bold]Top Opportunity:[/bold]")
+                    top = proposals[0]
+                    console.print(f"  {top.problem_statement[:100]}...")
+
+    except PipelineError as e:
+        error_console.print(f"[red]Pipeline error: {e}[/red]")
+        raise typer.Exit(4)
+    except ConfigError as e:
+        error_console.print(f"[red]Configuration error: {e}[/red]")
+        raise typer.Exit(2)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        if state.verbose:
+            import traceback
+            error_console.print(traceback.format_exc())
+        raise typer.Exit(1)
+
+
+# ============================================================================
+# Generate command (proposals from existing analysis)
+# ============================================================================
+@app.command()
+def generate(
+    template: Annotated[
+        Optional[str],
+        typer.Option(
+            "--template",
+            "-t",
+            help="Path to custom proposal template",
+        ),
+    ] = None,
+    top_n: Annotated[
+        int,
+        typer.Option(
+            "--top-n",
+            "-n",
+            help="Number of proposals to generate",
+        ),
+    ] = 3,
+    output: Annotated[
+        Optional[str],
+        typer.Option(
+            "--output",
+            "-o",
+            help="Output file path",
+        ),
+    ] = None,
+    no_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Disable cache",
+        ),
+    ] = False,
+) -> None:
+    """Generate proposals from existing analysis data."""
+    from pathlib import Path
+
+    from .analysis.pipeline import AnalysisPipeline, PipelineError
+    from .output.renderer import ReportRenderer, validate_template
+
+    try:
+        app_config, env = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Validate API key
+        cred_errors = validate_credentials(env)
+        api_key_missing = any("ANTHROPIC_API_KEY" in e for e in cred_errors)
+        if api_key_missing:
+            error_console.print("[red]Error: ANTHROPIC_API_KEY is required[/red]")
+            raise typer.Exit(2)
+
+        # Validate template if provided
+        template_path = Path(template) if template else Path(app_config.output.template_path)
+        if template_path.exists():
+            errors = validate_template(template_path)
+            if errors:
+                for err in errors:
+                    error_console.print(f"[red]Template error: {err}[/red]")
+                raise typer.Exit(2)
+
+        pipeline = AnalysisPipeline(app_config, env, db)
+        use_cache = not no_cache
+
+        if not state.quiet:
+            console.print("Generating proposals from cached analysis...")
+
+        # Run full pipeline (will use cache for earlier stages)
+        analysis_run, gaps, proposals = pipeline.run(
+            use_cache=use_cache,
+            top_n=top_n,
+        )
+
+        # Render output
+        output_dir = get_output_dir(app_config)
+        renderer = ReportRenderer(db, output_dir)
+
+        report_path = renderer.render(
+            analysis_run,
+            gaps,
+            proposals,
+            filename=Path(output).name if output else None,
+        )
+
+        if state.json_output:
+            json_result = renderer.render_json(analysis_run, gaps, proposals)
+            json_result["report_path"] = str(report_path)
+            console.print_json(data=json_result)
+        else:
+            if not state.quiet:
+                console.print(f"[green]Generated {len(proposals)} proposals[/green]")
+                console.print(f"Report saved to: {report_path}")
+
+    except PipelineError as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(4)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+if __name__ == "__main__":
+    app()
