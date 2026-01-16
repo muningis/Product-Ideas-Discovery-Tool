@@ -1,7 +1,6 @@
 """Integration tests for CLI commands."""
 
 import json
-import os
 import tempfile
 from pathlib import Path
 

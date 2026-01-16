@@ -1,10 +1,9 @@
 """Scraper module with factory function."""
 
-from typing import Optional, Type
+from typing import Type
 
 from ..config import ScrapingConfig
 from ..storage.database import Database
-from ..storage.models import Source
 from .base import BaseScraper, RateLimitError, ScraperError
 
 # Import scrapers (will be populated as we implement them)

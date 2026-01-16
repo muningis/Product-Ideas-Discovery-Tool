@@ -187,7 +187,7 @@ def cache_clear(
             console.print_json(data={"cleared": deleted, "stage": stage})
         else:
             if not state.quiet:
-                console.print(f"[green]Cache cleared successfully.[/green]")
+                console.print("[green]Cache cleared successfully.[/green]")
                 console.print(f"  Removed: {deleted} cached entries")
 
     except Exception as e:
@@ -566,7 +566,6 @@ def scrape(
     from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
     from .scrapers import get_all_scrapers, get_scraper, parse_sources
-    from .storage.models import Source
 
     try:
         app_config, env = load_config(state.config_path)
@@ -788,7 +787,7 @@ def analyze(
                 })
             else:
                 if not state.quiet:
-                    console.print(f"\n[green]Analysis complete![/green]")
+                    console.print("\n[green]Analysis complete![/green]")
                     console.print(f"  Run ID: {run.run_id}")
                     console.print(f"  Gaps found: {len(gaps)}")
                     console.print(f"  Tokens used: {pipeline.get_tokens_used():,}")
@@ -1011,22 +1010,96 @@ def run(
         pipeline = AnalysisPipeline(app_config, env, db, focus_context=resolved_focus)
         use_cache = not no_cache
 
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console=console,
-            disable=state.quiet,
-        ) as progress:
-            task = progress.add_task("Analyzing...", total=100)
+        from rich.text import Text
+        from .storage.models import ProgressEvent, ProgressStatus
 
-            def update_progress(msg: str, pct: int) -> None:
-                progress.update(task, description=msg, completed=pct)
+        # Create rich progress display
+        class RichProgressDisplay:
+            """Rich console progress display with nested source/item progress."""
 
+            def __init__(self, console: Console, verbose: bool = False):
+                self.console = console
+                self.verbose = verbose
+                self.current_stage = ""
+                self.current_source = ""
+                self.stats: dict[str, int] = {}
+
+            def _format_status(self, event: ProgressEvent) -> Text:
+                """Format progress event for display."""
+                text = Text()
+
+                # Stage indicator
+                stage_icons = {
+                    "summarize": "📝",
+                    "cross_reference": "🔗",
+                    "validate": "✓",
+                    "gaps": "🔍",
+                    "proposal": "💡",
+                    "complete": "✅",
+                    "error": "❌",
+                }
+                icon = stage_icons.get(event.stage, "⏳")
+                text.append(f"{icon} ", style="bold")
+
+                # Status color
+                status_colors = {
+                    ProgressStatus.STARTED: "cyan",
+                    ProgressStatus.IN_PROGRESS: "yellow",
+                    ProgressStatus.COMPLETED: "green",
+                    ProgressStatus.FAILED: "red",
+                }
+                color = status_colors.get(event.status, "white")
+
+                # Main message
+                text.append(event.message, style=color)
+
+                # Progress counter
+                if event.total > 0 and event.stage != "complete":
+                    text.append(f" [{event.current}/{event.total}]", style="dim")
+
+                # Item title for verbose mode
+                if self.verbose and event.item_title:
+                    text.append(f"\n  └─ {event.item_title}", style="dim italic")
+
+                return text
+
+            def on_progress(self, event: ProgressEvent) -> None:
+                """Handle progress event."""
+                self.current_stage = event.stage
+                if event.source:
+                    self.current_source = event.source.value
+
+                # Track statistics
+                if event.status == ProgressStatus.COMPLETED:
+                    key = f"{event.stage}_{event.source.value if event.source else 'all'}"
+                    self.stats[key] = self.stats.get(key, 0) + 1
+
+                # Display progress
+                status_text = self._format_status(event)
+                self.console.print(status_text)
+
+            def print_summary(self) -> None:
+                """Print summary after completion."""
+                if self.stats:
+                    self.console.print("\n[dim]Stage Summary:[/dim]")
+                    for key, count in self.stats.items():
+                        self.console.print(f"  [dim]{key}: {count}[/dim]")
+
+        progress_display = RichProgressDisplay(console, verbose=state.verbose)
+
+        if not state.quiet:
             analysis_run, gaps, proposals = pipeline.run(
                 sources=source_list,
                 use_cache=use_cache,
                 top_n=top_n,
-                progress_callback=update_progress,
+                on_progress=progress_display.on_progress,
+            )
+        else:
+            # Quiet mode - no progress display
+            analysis_run, gaps, proposals = pipeline.run(
+                sources=source_list,
+                use_cache=use_cache,
+                top_n=top_n,
             )
 
         # Phase 3: Generate Report
@@ -1054,8 +1127,8 @@ def run(
             console.print_json(data=json_result)
         else:
             if not state.quiet:
-                console.print(f"\n[green]✓ Pipeline complete![/green]")
-                console.print(f"\n[bold]Results:[/bold]")
+                console.print("\n[green]✓ Pipeline complete![/green]")
+                console.print("\n[bold]Results:[/bold]")
                 console.print(f"  Market gaps identified: {len(gaps)}")
                 console.print(f"  Proposals generated: {len(proposals)}")
                 console.print(f"  Tokens used: {pipeline.get_tokens_used():,}")
@@ -1063,7 +1136,7 @@ def run(
 
                 # Show top proposal summary
                 if proposals:
-                    console.print(f"\n[bold]Top Opportunity:[/bold]")
+                    console.print("\n[bold]Top Opportunity:[/bold]")
                     top = proposals[0]
                     console.print(f"  {top.problem_statement[:100]}...")
 
@@ -1272,7 +1345,7 @@ def generate(
 
             # Create a minimal run record for the report
             from datetime import datetime
-            from .storage.models import AnalysisRun, RunStatus, Source
+            from .storage.models import AnalysisRun, RunStatus
 
             analysis_run = AnalysisRun(
                 run_id=f"gap-{datetime.now().strftime('%Y%m%d%H%M%S')}",
@@ -1338,6 +1411,242 @@ def generate(
         raise typer.Exit(4)
     except Exception as e:
         error_console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ============================================================================
+# Refine command (proposal refinement with web search)
+# ============================================================================
+@app.command()
+def refine(
+    from_report: Annotated[
+        str,
+        typer.Option(
+            "--from-report",
+            help="Path to existing report (md or json)",
+        ),
+    ],
+    proposal: Annotated[
+        int,
+        typer.Option(
+            "--proposal",
+            "-p",
+            help="Proposal number to refine (1-indexed)",
+        ),
+    ],
+    output: Annotated[
+        Optional[str],
+        typer.Option(
+            "--output",
+            "-o",
+            help="Custom output path (default: auto-generated)",
+        ),
+    ] = None,
+    queries: Annotated[
+        int,
+        typer.Option(
+            "--queries",
+            "-q",
+            help="Number of web search queries (default: 3, max: 5)",
+        ),
+    ] = 3,
+) -> None:
+    """Refine an existing proposal with web search research.
+
+    Loads a proposal from an existing report and enhances it with
+    additional market research from Perplexity web search.
+    """
+    from pathlib import Path
+
+    from rich.progress import Progress, SpinnerColumn, TextColumn
+
+    from .ai.client import AIClient
+    from .analysis.refiner import (
+        ProposalRefiner,
+        RefinerError,
+        load_proposals_from_report,
+        write_refined_output,
+    )
+    from .scrapers.perplexity import PerplexityClient, PerplexityError
+    from .storage.models import ProgressEvent
+
+    try:
+        app_config, env = load_config(state.config_path)
+        db = Database(get_db_path(app_config))
+        db.init_db()
+
+        # Validate Perplexity API key
+        if not env.perplexity_api_key:
+            error_console.print(
+                "[red]Error: PERPLEXITY_API_KEY environment variable is not set.[/red]"
+            )
+            error_console.print(
+                'Set it with: export PERPLEXITY_API_KEY="your_key_here"'
+            )
+            error_console.print("Get a key at: https://www.perplexity.ai/api-platform")
+            raise typer.Exit(2)
+
+        # Validate Anthropic API key
+        cred_errors = validate_credentials(env)
+        if cred_errors:
+            for err in cred_errors:
+                error_console.print(f"[red]Error: {err}[/red]")
+            raise typer.Exit(2)
+
+        # Validate queries parameter
+        if queries < 1 or queries > 5:
+            error_console.print("[red]Error: --queries must be between 1 and 5[/red]")
+            raise typer.Exit(2)
+
+        report_path = Path(from_report)
+
+        if not state.quiet:
+            console.print(f"\nLoading proposal #{proposal} from report...")
+
+        # Load proposals from report
+        try:
+            proposals = load_proposals_from_report(report_path)
+        except RefinerError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(3)
+
+        # Validate proposal number
+        if proposal < 1 or proposal > len(proposals):
+            error_console.print(
+                f"[red]Error: Proposal #{proposal} not found in report. "
+                f"Report contains {len(proposals)} proposals.[/red]"
+            )
+            if state.json_output:
+                console.print_json(data={
+                    "status": "error",
+                    "error": {
+                        "code": "PROPOSAL_NOT_FOUND",
+                        "message": f"Proposal #{proposal} not found in report.",
+                        "details": {
+                            "report_path": str(report_path),
+                            "requested_proposal": proposal,
+                            "available_proposals": len(proposals),
+                        },
+                    },
+                })
+            raise typer.Exit(3)
+
+        original_proposal = proposals[proposal - 1]  # Convert to 0-indexed
+
+        if not state.quiet:
+            # Get product name from template content or problem statement
+            product_name = original_proposal.problem_statement[:50]
+            console.print(f'[green]✓[/green] Loaded: "{product_name}..."')
+
+        # Initialize clients
+        try:
+            ai_client = AIClient(env, app_config.analysis, db)
+            perplexity_client = PerplexityClient(env)
+        except PerplexityError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(2)
+
+        # Initialize refiner
+        refiner = ProposalRefiner(
+            ai_client=ai_client,
+            perplexity_client=perplexity_client,
+        )
+
+        # Progress display
+        progress_events = []
+
+        def on_progress(event: ProgressEvent) -> None:
+            progress_events.append(event)
+            if not state.quiet:
+                if event.item_title:
+                    console.print(f"  → {event.message}")
+
+        # Run refinement
+        if not state.quiet:
+            console.print("\nSearching for market validation...")
+
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            console=console,
+            disable=state.quiet,
+        ) as progress:
+            task = progress.add_task("Refining proposal...", total=100)
+
+            def update_display(event: ProgressEvent) -> None:
+                on_progress(event)
+                pct = int((event.current / max(event.total, 1)) * 100)
+                progress.update(task, description=event.message, completed=pct)
+
+            result = refiner.refine(
+                original_proposal,
+                num_queries=queries,
+                on_progress=update_display,
+            )
+
+        # Set the original report path
+        result.original_report_path = str(report_path)
+
+        # Write output
+        output_dir = get_output_dir(app_config)
+        if output:
+            # Custom output path
+            output_path = Path(output)
+            if output_path.is_dir():
+                output_path = write_refined_output(result, output_path)
+            else:
+                # Write to specific file
+                output_dir = output_path.parent
+                output_dir.mkdir(parents=True, exist_ok=True)
+                output_path = write_refined_output(result, output_dir)
+        else:
+            output_path = write_refined_output(result, output_dir)
+
+        result.output_path = str(output_path)
+
+        # Output results
+        if state.json_output:
+            console.print_json(data={
+                "status": "success",
+                "refinement": {
+                    "refinement_id": result.refinement_id,
+                    "original_proposal_id": result.original_proposal_id,
+                    "output_path": str(output_path),
+                    "web_searches_performed": len(result.web_search_queries),
+                    "sources_found": sum(
+                        len(r.citations) for r in result.web_search_results
+                    ),
+                    "new_evidence_count": len(
+                        result.refined_proposal.web_search_evidence
+                        if result.refined_proposal else []
+                    ),
+                },
+            })
+        else:
+            if not state.quiet:
+                console.print("\n[green]✓ Analysis complete[/green]")
+                console.print("\nWriting refined proposal...")
+                console.print(f"[green]✓[/green] Saved: {output_path}")
+                console.print("\n[bold]Refined proposal ready![/bold]")
+                console.print(f"  Original: {result.original_proposal_id}")
+                console.print(
+                    f"  New evidence: "
+                    f"{len(result.refined_proposal.web_search_evidence if result.refined_proposal else [])} "
+                    f"additional data points"
+                )
+                console.print(f"  File: [cyan]{output_path}[/cyan]")
+
+    except RefinerError as e:
+        error_console.print(f"[red]Refinement error: {e}[/red]")
+        raise typer.Exit(4)
+    except ConfigError as e:
+        error_console.print(f"[red]Configuration error: {e}[/red]")
+        raise typer.Exit(2)
+    except Exception as e:
+        error_console.print(f"[red]Error: {e}[/red]")
+        if state.verbose:
+            import traceback
+            error_console.print(traceback.format_exc())
         raise typer.Exit(1)
 
 

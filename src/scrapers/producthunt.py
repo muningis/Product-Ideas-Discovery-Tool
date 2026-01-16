@@ -156,7 +156,7 @@ class ProductHuntScraper(BaseScraper):
     ) -> list[RawPost]:
         """Scrape products from ProductHunt."""
         max_items = self.get_max_items(max_items)
-        cutoff = self.get_cutoff_date(days_back)
+        self.get_cutoff_date(days_back)
         products: list[RawPost] = []
         seen_ids: set[str] = set()
 

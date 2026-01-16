@@ -135,6 +135,7 @@ class EnvSettings(BaseSettings):
     """Environment variable settings (credentials)."""
 
     anthropic_api_key: Optional[str] = Field(default=None, alias="ANTHROPIC_API_KEY")
+    perplexity_api_key: Optional[str] = Field(default=None, alias="PERPLEXITY_API_KEY")
     twitter_username: Optional[str] = Field(default=None, alias="TWITTER_USERNAME")
     twitter_password: Optional[str] = Field(default=None, alias="TWITTER_PASSWORD")
 

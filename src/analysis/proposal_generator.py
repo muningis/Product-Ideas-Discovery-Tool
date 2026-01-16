@@ -23,29 +23,33 @@ class ProposalGenerator:
 
 > {{tagline}}
 
-## Problem Statement
+## Problem Definition
 
-{{problem_statement}}
+{{problem}}
 
-## Solution Approach
+## Proposed Solution
 
-{{solution_approach}}
+{{solution}}
+
+## Target User
+
+{{target_audience}}
+
+## Hackathon Scope
+
+{{hackathon_scope}}
+
+## Success Criteria
+
+{{success_criteria}}
 
 ## Key Features
 
 {{features}}
 
-## Target Audience
-
-{{target_audience}}
-
-## Competitive Advantage
-
-{{competitive_advantage}}
-
 ## Evidence
 
-{{evidence_summary}}
+{{evidence}}
 
 ## Risks & Challenges
 
@@ -105,36 +109,67 @@ Evidence:{evidence_str}"""
 
         # Format features
         features = ""
-        for feature in proposal_data.get("key_features", []):
-            features += f"- **{feature.get('feature', '')}**: {feature.get('description', '')}\n"
-            if feature.get("addresses"):
-                features += f"  - Addresses: {feature['addresses']}\n"
+        key_features = proposal_data.get("key_features", [])
+        if isinstance(key_features, list):
+            for feature in key_features:
+                if isinstance(feature, dict):
+                    features += f"- **{feature.get('feature', '')}**: {feature.get('description', '')}\n"
+                    if feature.get("addresses"):
+                        features += f"  - Addresses: {feature['addresses']}\n"
+                elif isinstance(feature, str):
+                    features += f"- {feature}\n"
 
         # Format target audience
         audience = proposal_data.get("target_audience", {})
-        target_audience = f"""- **Primary**: {audience.get('primary', 'Unknown')}
-- **Secondary**: {audience.get('secondary', 'Unknown')}
-- **Persona**: {audience.get('user_persona', 'Unknown')}"""
+        if isinstance(audience, dict):
+            target_audience = f"""- **Primary**: {audience.get('primary', 'Unknown')}
+- **Secondary**: {audience.get('secondary', 'Unknown')}"""
+            if audience.get('user_persona'):
+                target_audience += f"\n- **Persona**: {audience['user_persona']}"
+            if audience.get('market_size'):
+                target_audience += f"\n- **Market Size**: {audience['market_size']}"
+        else:
+            target_audience = str(audience)
 
         # Format evidence
         evidence = proposal_data.get("evidence_summary", {})
-        evidence_summary = f"""### Demand Indicators
-{chr(10).join('- ' + d for d in evidence.get('demand_indicators', []))}
+        if isinstance(evidence, dict):
+            evidence_summary = "### Demand Indicators\n"
+            evidence_summary += chr(10).join('- ' + d for d in evidence.get('demand_indicators', []))
+            evidence_summary += "\n\n### User Quotes\n"
+            evidence_summary += chr(10).join('> ' + q for q in evidence.get('pain_point_quotes', [])[:3])
+            evidence_summary += f"\n\n*Based on {evidence.get('source_count', 0)} sources*"
+        else:
+            evidence_summary = str(evidence) if evidence else "*No evidence provided*"
 
-### User Quotes
-{chr(10).join('> ' + q for q in evidence.get('pain_point_quotes', [])[:3])}
+        # Format hackathon scope
+        hackathon_scope = proposal_data.get("hackathon_scope", "")
+        if not hackathon_scope:
+            # Generate default scope from solution approach
+            solution = proposal_data.get("solution_approach", "")
+            if solution:
+                hackathon_scope = f"MVP focusing on core functionality: {solution[:200]}..."
+            else:
+                hackathon_scope = "*Scope to be defined*"
 
-*Based on {evidence.get('source_count', 0)} sources*"""
+        # Format success criteria
+        success_criteria_list = proposal_data.get("success_criteria", [])
+        if isinstance(success_criteria_list, list) and success_criteria_list:
+            success_criteria = "\n".join(f"- {c}" for c in success_criteria_list)
+        else:
+            success_criteria = """- 50 beta users in first month
+- 80% user satisfaction rate
+- Positive feedback from 5 user interviews"""
 
         # Format risks
         risks = "\n".join(
             f"- {risk}" for risk in proposal_data.get("risks", [])
-        )
+        ) or "*No risks identified*"
 
         # Format next steps
         next_steps = "\n".join(
             f"{i}. {step}" for i, step in enumerate(proposal_data.get("next_steps", []), 1)
-        )
+        ) or "*Next steps to be defined*"
 
         # Get values for placeholders
         problem = proposal_data.get("problem_statement", "")
@@ -145,7 +180,7 @@ Evidence:{evidence_str}"""
         replacements = {
             "{{product_name}}": proposal_data.get("product_name", "Untitled"),
             "{{tagline}}": proposal_data.get("tagline", ""),
-            # Long form (used in DEFAULT_TEMPLATE)
+            # Long form (used in older templates)
             "{{problem_statement}}": problem,
             "{{solution_approach}}": solution,
             "{{competitive_advantage}}": competitive,
@@ -155,16 +190,34 @@ Evidence:{evidence_str}"""
             "{{solution}}": solution,
             "{{competitive_landscape}}": competitive,
             "{{evidence}}": evidence_summary,
+            # New required placeholders
+            "{{hackathon_scope}}": hackathon_scope,
+            "{{success_criteria}}": success_criteria,
             # Common placeholders
             "{{features}}": features,
             "{{target_audience}}": target_audience,
             "{{risks}}": risks,
             "{{next_steps}}": next_steps,
-            "{{confidence_score}}": proposal_data.get("confidence_score", "unknown"),
+            "{{confidence_score}}": str(proposal_data.get("confidence_score", "unknown")),
+            # For refined proposals
+            "{{original_proposal_id}}": proposal_data.get("original_proposal_id", ""),
         }
 
         for placeholder, value in replacements.items():
-            template = template.replace(placeholder, value)
+            template = template.replace(placeholder, str(value))
+
+        # Check for unreplaced placeholders and warn
+        from ..output.renderer import check_unreplaced_placeholders
+
+        unreplaced = check_unreplaced_placeholders(template)
+        if unreplaced:
+            import warnings
+
+            warnings.warn(
+                f"Template contains unreplaced placeholders: {', '.join(unreplaced)}",
+                UserWarning,
+                stacklevel=2,
+            )
 
         return template
 
@@ -202,14 +255,41 @@ Evidence:{evidence_str}"""
         # Build evidence refs
         evidence_refs = []
         evidence_summary = result.get("evidence_summary", {})
-        for quote in evidence_summary.get("pain_point_quotes", []):
-            evidence_refs.append(quote)
+        if isinstance(evidence_summary, dict):
+            for quote in evidence_summary.get("pain_point_quotes", []):
+                evidence_refs.append(quote)
+
+        # Extract target audience
+        target_audience = result.get("target_audience", {})
+        if not isinstance(target_audience, dict):
+            target_audience = {"primary": str(target_audience)}
+
+        # Extract success criteria - generate defaults if not provided
+        success_criteria = result.get("success_criteria", [])
+        if not success_criteria:
+            success_criteria = [
+                "50 beta users in first month",
+                "80% user satisfaction rate",
+                "Positive feedback from 5 user interviews",
+            ]
+
+        # Extract hackathon scope - generate default if not provided
+        hackathon_scope = result.get("hackathon_scope", "")
+        if not hackathon_scope:
+            solution = result.get("solution_approach", "")
+            if solution:
+                hackathon_scope = "MVP focusing on core functionality"
+            else:
+                hackathon_scope = "Scope to be defined"
 
         return ProductProposal(
             proposal_id=result.get("proposal_id", f"prop_{uuid.uuid4().hex[:8]}"),
             gap_id=gap.gap_id,
             problem_statement=result.get("problem_statement", ""),
             solution_approach=result.get("solution_approach", ""),
+            target_audience=target_audience,
+            hackathon_scope=hackathon_scope,
+            success_criteria=success_criteria,
             evidence_refs=evidence_refs,
             template_content=template_content,
         )

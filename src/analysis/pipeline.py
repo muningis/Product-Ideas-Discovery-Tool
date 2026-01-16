@@ -8,12 +8,23 @@ from typing import Any, Callable, Optional
 from ..ai.client import AIClient
 from ..config import AppConfig, EnvSettings, resolve_focus
 from ..storage.database import Database
-from ..storage.models import AnalysisRun, MarketGap, ProductProposal, RunStatus, Source
+from ..storage.models import (
+    AnalysisRun,
+    MarketGap,
+    ProductProposal,
+    ProgressEvent,
+    ProgressStatus,
+    RunStatus,
+    Source,
+)
 from .cross_reference import CrossReferencer
 from .gap_analyzer import GapAnalyzer
 from .proposal_generator import ProposalGenerator
 from .summarizer import Summarizer
 from .validator import Validator
+
+# Type alias for progress callbacks (T035)
+ProgressCallback = Callable[[ProgressEvent], None]
 
 
 class PipelineError(Exception):
@@ -116,12 +127,36 @@ class AnalysisPipeline:
 
         return valid
 
+    def _emit_progress(
+        self,
+        callback: Optional[ProgressCallback],
+        stage: str,
+        status: ProgressStatus,
+        message: str,
+        source: Optional[Source] = None,
+        current: int = 0,
+        total: int = 0,
+        item_title: Optional[str] = None,
+    ) -> None:
+        """Emit a progress event if callback is provided."""
+        if callback:
+            event = ProgressEvent(
+                source=source,
+                stage=stage,
+                status=status,
+                message=message,
+                current=current,
+                total=total,
+                item_title=item_title,
+            )
+            callback(event)
+
     def run(
         self,
         sources: Optional[list[Source]] = None,
         use_cache: bool = True,
         top_n: int = 3,
-        progress_callback: Optional[Callable[[str, int], None]] = None,
+        on_progress: Optional[ProgressCallback] = None,
     ) -> tuple[AnalysisRun, list[MarketGap], list[ProductProposal]]:
         """Run the full analysis pipeline.
 
@@ -129,7 +164,7 @@ class AnalysisPipeline:
             sources: Specific sources to analyze, or None for all.
             use_cache: Whether to use cached AI responses.
             top_n: Number of proposals to generate.
-            progress_callback: Optional callback for progress updates.
+            on_progress: Optional callback for progress updates (ProgressEvent).
 
         Returns:
             Tuple of (AnalysisRun, MarketGaps, ProductProposals).
@@ -139,6 +174,7 @@ class AnalysisPipeline:
         """
         # Validate sources
         valid_sources = self.validate_sources(sources)
+        total_stages = 5
 
         # Create run record with focus description
         run = AnalysisRun(
@@ -152,32 +188,127 @@ class AnalysisPipeline:
         self.db.create_analysis_run(run)
 
         try:
-            # Stage 1: Summarize
-            if progress_callback:
-                progress_callback("Summarizing sources...", 20)
-            summaries = self.summarizer.summarize_all(valid_sources, use_cache)
+            # Stage 1: Summarize (per-source progress)
+            self._emit_progress(
+                on_progress,
+                stage="summarize",
+                status=ProgressStatus.STARTED,
+                message="Summarizing sources...",
+                current=1,
+                total=total_stages,
+            )
+            summaries = {}
+            for i, source in enumerate(valid_sources):
+                self._emit_progress(
+                    on_progress,
+                    stage="summarize",
+                    status=ProgressStatus.IN_PROGRESS,
+                    message=f"Summarizing {source.value}...",
+                    source=source,
+                    current=i + 1,
+                    total=len(valid_sources),
+                )
+                source_summary = self.summarizer.summarize_source(source, use_cache)
+                summaries[source.value] = source_summary
+                self._emit_progress(
+                    on_progress,
+                    stage="summarize",
+                    status=ProgressStatus.COMPLETED,
+                    message=f"Completed {source.value}",
+                    source=source,
+                    current=i + 1,
+                    total=len(valid_sources),
+                )
 
             # Stage 2: Cross-reference
-            if progress_callback:
-                progress_callback("Cross-referencing findings...", 40)
+            self._emit_progress(
+                on_progress,
+                stage="cross_reference",
+                status=ProgressStatus.STARTED,
+                message="Cross-referencing findings...",
+                current=2,
+                total=total_stages,
+            )
             cross_ref = self.cross_referencer.cross_reference(summaries, use_cache)
+            self._emit_progress(
+                on_progress,
+                stage="cross_reference",
+                status=ProgressStatus.COMPLETED,
+                message="Cross-referencing complete",
+                current=2,
+                total=total_stages,
+            )
 
             # Stage 3: Validate
-            if progress_callback:
-                progress_callback("Validating findings...", 60)
+            self._emit_progress(
+                on_progress,
+                stage="validate",
+                status=ProgressStatus.STARTED,
+                message="Validating findings...",
+                current=3,
+                total=total_stages,
+            )
             validated = self.validator.validate(cross_ref, summaries, use_cache)
+            self._emit_progress(
+                on_progress,
+                stage="validate",
+                status=ProgressStatus.COMPLETED,
+                message="Validation complete",
+                current=3,
+                total=total_stages,
+            )
 
             # Stage 4: Gap Analysis
-            if progress_callback:
-                progress_callback("Identifying market gaps...", 80)
+            self._emit_progress(
+                on_progress,
+                stage="gaps",
+                status=ProgressStatus.STARTED,
+                message="Identifying market gaps...",
+                current=4,
+                total=total_stages,
+            )
             gaps = self.gap_analyzer.analyze_gaps(validated, use_cache)
             ranked_gaps = self.gap_analyzer.rank_gaps(gaps)
+            self._emit_progress(
+                on_progress,
+                stage="gaps",
+                status=ProgressStatus.COMPLETED,
+                message=f"Found {len(ranked_gaps)} market gaps",
+                current=4,
+                total=total_stages,
+            )
 
-            # Stage 5: Generate Proposals
-            if progress_callback:
-                progress_callback("Generating proposals...", 90)
-            proposals = self.proposal_generator.generate_proposals(
-                ranked_gaps, top_n, use_cache
+            # Stage 5: Generate Proposals (per-proposal progress)
+            self._emit_progress(
+                on_progress,
+                stage="proposal",
+                status=ProgressStatus.STARTED,
+                message="Generating proposals...",
+                current=5,
+                total=total_stages,
+            )
+            proposals = []
+            gaps_to_process = ranked_gaps[:top_n]
+            for i, gap in enumerate(gaps_to_process):
+                self._emit_progress(
+                    on_progress,
+                    stage="proposal",
+                    status=ProgressStatus.IN_PROGRESS,
+                    message=f"Generating proposal {i + 1}/{len(gaps_to_process)}",
+                    current=i + 1,
+                    total=len(gaps_to_process),
+                    item_title=gap.description[:50] + "..." if len(gap.description) > 50 else gap.description,
+                )
+                proposal = self.proposal_generator.generate_proposal(gap, use_cache)
+                proposals.append(proposal)
+
+            self._emit_progress(
+                on_progress,
+                stage="proposal",
+                status=ProgressStatus.COMPLETED,
+                message=f"Generated {len(proposals)} proposals",
+                current=5,
+                total=total_stages,
             )
 
             # Update run status
@@ -187,14 +318,26 @@ class AnalysisPipeline:
                 completed_at=datetime.utcnow(),
             )
 
-            if progress_callback:
-                progress_callback("Complete", 100)
+            self._emit_progress(
+                on_progress,
+                stage="complete",
+                status=ProgressStatus.COMPLETED,
+                message="Analysis complete",
+                current=total_stages,
+                total=total_stages,
+            )
 
             return run, ranked_gaps, proposals
 
         except Exception as e:
             # Mark run as failed
             self.db.update_analysis_run(run.run_id, status=RunStatus.FAILED)
+            self._emit_progress(
+                on_progress,
+                stage="error",
+                status=ProgressStatus.FAILED,
+                message=str(e),
+            )
             raise PipelineError(f"Pipeline failed: {e}") from e
 
     def run_stage(

@@ -1,6 +1,5 @@
 """Unit tests for storage models."""
 
-import pytest
 from datetime import datetime
 
 from src.storage.models import (

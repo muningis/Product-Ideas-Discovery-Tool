@@ -258,18 +258,6 @@ class Database:
             query += f" LIMIT {limit}"
 
         rows = self.db.execute(query, params).fetchall()
-        columns = [
-            "id",
-            "raw_post_id",
-            "content_type",
-            "title",
-            "body",
-            "engagement_score",
-            "source",
-            "external_url",
-            "created_at",
-            "processed_at",
-        ]
 
         return [
             NormalizedContent(

@@ -1,6 +1,5 @@
 """Unit tests for database operations."""
 
-import json
 import pytest
 import tempfile
 from datetime import datetime

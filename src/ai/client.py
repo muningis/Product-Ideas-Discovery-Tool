@@ -1,7 +1,7 @@
 """Anthropic Claude API client wrapper."""
 
 import json
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
 
 from anthropic import Anthropic, APIError
 from tenacity import (
@@ -14,6 +14,54 @@ from tenacity import (
 from ..config import AnalysisConfig, EnvSettings
 from ..storage.database import Database
 from ..storage.models import AnalysisCache, AnalysisStage
+
+
+class AIClientProtocol(Protocol):
+    """Protocol for AI client implementations.
+
+    Allows for dependency injection of mock clients in tests.
+    """
+
+    def call_claude(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        stage: Optional[AnalysisStage] = None,
+        input_data: Optional[Any] = None,
+        use_cache: bool = True,
+        max_tokens: int = 4096,
+    ) -> tuple[str, int, bool]:
+        """Call Claude API with optional caching.
+
+        Returns:
+            Tuple of (response text, tokens used, was_cached).
+        """
+        ...
+
+    def call_with_json_response(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        stage: Optional[AnalysisStage] = None,
+        input_data: Optional[Any] = None,
+        use_cache: bool = True,
+        max_tokens: int = 4096,
+        max_retries: int = 2,
+    ) -> tuple[dict[str, Any], int, bool]:
+        """Call Claude expecting JSON response.
+
+        Returns:
+            Tuple of (parsed JSON dict, tokens used, was_cached).
+        """
+        ...
+
+    def get_total_tokens(self) -> int:
+        """Get total tokens used in this session."""
+        ...
+
+    def reset_token_count(self) -> None:
+        """Reset token counter."""
+        ...
 
 
 class AIError(Exception):
@@ -257,4 +305,189 @@ Original request:
 
     def reset_token_count(self) -> None:
         """Reset token counter."""
+        self.total_tokens = 0
+
+
+class MockAIClient:
+    """Mock AI client for testing.
+
+    Returns deterministic responses without making API calls.
+    Implements AIClientProtocol for dependency injection.
+    """
+
+    def __init__(
+        self,
+        responses: Optional[dict[str, dict[str, Any]]] = None,
+        text_responses: Optional[dict[str, str]] = None,
+    ):
+        """Initialize mock client.
+
+        Args:
+            responses: Mapping of stage names to JSON responses.
+            text_responses: Mapping of prompt keywords to text responses.
+        """
+        self.responses = responses or {}
+        self.text_responses = text_responses or {}
+        self.calls: list[dict[str, Any]] = []
+        self.total_tokens = 0
+
+    def call_claude(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        stage: Optional[AnalysisStage] = None,
+        input_data: Optional[Any] = None,
+        use_cache: bool = True,
+        max_tokens: int = 4096,
+    ) -> tuple[str, int, bool]:
+        """Return mock text response.
+
+        Args:
+            prompt: User prompt.
+            system: Optional system prompt.
+            stage: Pipeline stage.
+            input_data: Input data (for logging).
+            use_cache: Whether to use cache (ignored in mock).
+            max_tokens: Maximum tokens (ignored in mock).
+
+        Returns:
+            Tuple of (response text, tokens used, was_cached).
+        """
+        self.calls.append({
+            "method": "call_claude",
+            "prompt": prompt,
+            "system": system,
+            "stage": stage.value if stage else None,
+        })
+
+        # Check for matching text response
+        for keyword, response in self.text_responses.items():
+            if keyword.lower() in prompt.lower():
+                return response, 0, True
+
+        # Return stage-based response if available
+        if stage and stage.value in self.responses:
+            return json.dumps(self.responses[stage.value]), 0, True
+
+        # Default mock response
+        return "Mock response for testing.", 0, True
+
+    def call_with_json_response(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        stage: Optional[AnalysisStage] = None,
+        input_data: Optional[Any] = None,
+        use_cache: bool = True,
+        max_tokens: int = 4096,
+        max_retries: int = 2,
+    ) -> tuple[dict[str, Any], int, bool]:
+        """Return mock JSON response.
+
+        Args:
+            prompt: User prompt.
+            system: Optional system prompt.
+            stage: Pipeline stage.
+            input_data: Input data (for logging).
+            use_cache: Whether to use cache (ignored in mock).
+            max_tokens: Maximum tokens (ignored in mock).
+            max_retries: Max retries (ignored in mock).
+
+        Returns:
+            Tuple of (parsed JSON dict, tokens used, was_cached).
+        """
+        self.calls.append({
+            "method": "call_with_json_response",
+            "prompt": prompt,
+            "system": system,
+            "stage": stage.value if stage else None,
+        })
+
+        # Return stage-based response if available
+        if stage and stage.value in self.responses:
+            return self.responses[stage.value], 0, True
+
+        # Default mock responses based on stage
+        default_responses = {
+            "summarize": {
+                "themes": [
+                    {"name": "Test Theme", "description": "A test theme", "count": 5}
+                ],
+                "summary": "Mock summary for testing.",
+            },
+            "cross_reference": {
+                "patterns": [
+                    {"pattern": "Test Pattern", "sources": ["reddit", "hackernews"]}
+                ],
+                "insights": "Mock cross-reference insights.",
+            },
+            "validate": {
+                "validated_claims": [
+                    {"claim": "Test claim", "confidence": 0.8, "evidence": ["source1"]}
+                ],
+            },
+            "gaps": {
+                "gaps": [
+                    {
+                        "gap_id": "gap_001",
+                        "description": "Test market gap",
+                        "demand_signal": "high",
+                        "competitive_landscape": "Few competitors",
+                        "evidence": {"reddit": ["source1"]},
+                    }
+                ],
+            },
+            "proposal": {
+                "proposals": [
+                    {
+                        "proposal_id": "prop_001",
+                        "gap_id": "gap_001",
+                        "product_name": "TestProduct",
+                        "tagline": "A test product",
+                        "problem_statement": "Test problem",
+                        "solution_approach": "Test solution",
+                        "target_audience": {"primary": "Developers"},
+                        "hackathon_scope": "MVP with core features",
+                        "success_criteria": ["100 users", "80% satisfaction"],
+                        "key_features": ["Feature 1", "Feature 2"],
+                        "risks": ["Risk 1"],
+                        "next_steps": ["Step 1"],
+                        "confidence_score": 0.85,
+                    }
+                ],
+            },
+            "refine": {
+                # For generate_search_queries
+                "queries": [
+                    "market size for test product",
+                    "user needs for test solution",
+                    "competitors in test space",
+                ],
+                # For analyze_search_results
+                "market_data": ["Market is estimated at $10 billion"],
+                "user_needs": ["Users want simpler solutions"],
+                "competition": ["Few direct competitors exist"],
+                "trends": ["Growing demand in this space"],
+                # For generate_refined_proposal
+                "problem_statement": "Refined test problem with market context",
+                "solution_approach": "Refined test solution with competitive positioning",
+                "target_audience": {"primary": "Developers", "secondary": "Teams"},
+                "hackathon_scope": "Enhanced MVP with web search insights",
+                "success_criteria": ["200 users", "85% satisfaction"],
+                "key_evidence": ["Web search fact 1", "Web search fact 2"],
+            },
+        }
+
+        if stage and stage.value in default_responses:
+            return default_responses[stage.value], 0, True
+
+        # Fallback
+        return {"status": "mock", "message": "Default mock response"}, 0, True
+
+    def get_total_tokens(self) -> int:
+        """Get total tokens used (always 0 for mock)."""
+        return self.total_tokens
+
+    def reset_token_count(self) -> None:
+        """Reset token counter (no-op for mock)."""
         self.total_tokens = 0

@@ -34,6 +34,16 @@ class AnalysisStage(str, Enum):
     VALIDATE = "validate"
     GAPS = "gaps"
     PROPOSAL = "proposal"
+    REFINE = "refine"
+
+
+class ProgressStatus(str, Enum):
+    """Progress event status values."""
+
+    STARTED = "started"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 class RunStatus(str, Enum):
@@ -130,8 +140,54 @@ class ProductProposal(BaseModel):
     gap_id: str
     problem_statement: str
     solution_approach: str
-    evidence_refs: list[str]
-    template_content: str
+    target_audience: dict[str, str] = Field(default_factory=dict)
+    hackathon_scope: str = ""
+    success_criteria: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    template_content: str = ""
+
+    # Refinement-specific fields (optional)
+    original_proposal_id: Optional[str] = None
+    is_refined: bool = False
+    web_search_evidence: list[str] = Field(default_factory=list)
+
+
+class WebSearchResult(BaseModel):
+    """Single web search result from Perplexity."""
+
+    query: str
+    response_text: str
+    citations: list[str] = Field(default_factory=list)
+    extracted_facts: list[str] = Field(default_factory=list)
+    relevance_score: float = Field(ge=0.0, le=1.0, default=0.5)
+    fetched_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ProgressEvent(BaseModel):
+    """Progress event for real-time CLI updates."""
+
+    source: Optional[Source] = None
+    stage: str
+    status: ProgressStatus
+    message: str
+    current: int = 0
+    total: int = 0
+    item_title: Optional[str] = None
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RefinementResult(BaseModel):
+    """Result of a proposal refinement operation."""
+
+    refinement_id: str
+    original_proposal_id: str
+    original_report_path: str
+    web_search_queries: list[str] = Field(default_factory=list)
+    web_search_results: list[WebSearchResult] = Field(default_factory=list)
+    enhanced_evidence: dict[str, list[str]] = Field(default_factory=dict)
+    refined_proposal: Optional["ProductProposal"] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    output_path: str = ""
 
 
 # Source-specific data schemas for type hints

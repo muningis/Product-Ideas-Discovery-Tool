@@ -2,25 +2,29 @@
 
 > {{tagline}}
 
-## Problem Statement
+## Problem Definition
 
 {{problem}}
 
-## Solution Approach
+## Proposed Solution
 
 {{solution}}
+
+## Target User
+
+{{target_audience}}
+
+## Hackathon Scope
+
+{{hackathon_scope}}
+
+## Success Criteria
+
+{{success_criteria}}
 
 ## Key Features
 
 {{features}}
-
-## Target Audience
-
-{{target_audience}}
-
-## Competitive Advantage
-
-{{competitive_landscape}}
 
 ## Evidence
 

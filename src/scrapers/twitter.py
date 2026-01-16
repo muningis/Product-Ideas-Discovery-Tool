@@ -180,7 +180,7 @@ class TwitterScraper(BaseScraper):
         tweets: list[RawPost] = []
         seen_ids: set[str] = set()
 
-        items_per_term = max(5, max_items // len(self.SEARCH_TERMS))
+        max(5, max_items // len(self.SEARCH_TERMS))
 
         for search_term in self.SEARCH_TERMS:
             if len(tweets) >= max_items:

@@ -1,9 +1,6 @@
 """Unit tests for configuration handling."""
 
-import os
-import pytest
 import tempfile
-from pathlib import Path
 
 import yaml
 
@@ -18,7 +15,6 @@ from src.config import (
     HackerNewsConfig,
     DatabaseConfig,
     EnvSettings,
-    ConfigError,
     load_config,
     validate_credentials,
     get_db_path,

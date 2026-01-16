@@ -1,6 +1,5 @@
 """Stage 3: Validator - Validate findings against evidence."""
 
-import json
 from typing import Any
 
 from ..ai.client import AIClient

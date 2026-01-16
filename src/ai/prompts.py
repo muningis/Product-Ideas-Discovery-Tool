@@ -203,6 +203,8 @@ Create a product proposal that:
 2. Proposes a specific solution approach
 3. References the evidence supporting demand
 4. Considers competitive positioning
+5. Defines a realistic hackathon-scoped MVP
+6. Sets measurable success criteria
 
 Respond with a JSON object:
 {{
@@ -224,6 +226,12 @@ Respond with a JSON object:
     "secondary": "other potential users",
     "user_persona": "brief persona description"
   }},
+  "hackathon_scope": "specific MVP scope achievable in a hackathon timeframe (24-48 hours) - what will be built and what is explicitly out of scope",
+  "success_criteria": [
+    "specific measurable criterion 1 (e.g., X users sign up)",
+    "specific measurable criterion 2 (e.g., Y% satisfaction rate)",
+    "specific measurable criterion 3 (e.g., Z positive user interviews)"
+  ],
   "competitive_advantage": "why this would be better than alternatives",
   "evidence_summary": {{
     "demand_indicators": ["evidence of demand"],
@@ -236,3 +244,77 @@ Respond with a JSON object:
 }}
 
 Focus on creating an actionable proposal that could be validated through user research."""
+
+REFINE_PROPOSAL_PROMPT = """Refine this product proposal using additional market research data from web search.
+
+{focus_context}
+
+Original Proposal:
+- Problem: {problem_statement}
+- Solution: {solution_approach}
+- Target Audience: {target_audience}
+- Hackathon Scope: {hackathon_scope}
+- Original Success Criteria: {success_criteria}
+
+Additional Market Research (from web search):
+{web_search_evidence}
+
+Sources Cited:
+{citations}
+
+Create a refined proposal that:
+1. Strengthens the problem statement with validated market data
+2. Confirms or adjusts the target audience based on research
+3. Updates success criteria with industry benchmarks
+4. Incorporates the most relevant market insights
+
+Respond with a JSON object:
+{{
+  "problem_statement": "refined problem statement with market context and data",
+  "solution_approach": "refined solution approach with competitive positioning",
+  "target_audience": {{
+    "primary": "main user segment with market validation",
+    "secondary": "secondary segment if applicable",
+    "market_size": "estimated addressable market if found"
+  }},
+  "hackathon_scope": "refined MVP scope for hackathon timeframe",
+  "success_criteria": [
+    "criterion 1 with specific benchmark",
+    "criterion 2 with measurable target",
+    "criterion 3 based on industry standards"
+  ],
+  "key_evidence": [
+    "most important market data point 1",
+    "most important market data point 2",
+    "most important market data point 3"
+  ],
+  "competitive_insight": "key insight about the competitive landscape",
+  "confidence_score": 0.0
+}}
+
+Ensure all claims are grounded in the provided market research data."""
+
+SEARCH_QUERY_GENERATION_PROMPT = """Generate web search queries to validate and enhance this product proposal.
+
+Product Proposal:
+- Problem: {problem_statement}
+- Solution: {solution_approach}
+- Target Users: {target_audience}
+
+Generate {num_queries} specific search queries that would help find:
+1. Market size and growth data for this space
+2. Competitor analysis and existing solutions
+3. User needs validation and pain points
+4. Industry trends and future outlook
+
+Respond with a JSON object:
+{{
+  "queries": [
+    "specific search query 1",
+    "specific search query 2",
+    "specific search query 3"
+  ]
+}}
+
+Each query should be specific enough to return actionable market research data.
+Avoid generic queries - be specific to the problem domain."""
