@@ -146,6 +146,13 @@ class AIClient:
         tokens = response.usage.input_tokens + response.usage.output_tokens
         self.total_tokens += tokens
 
+        # Record API usage for observability
+        self.db.record_api_usage(
+            api_name="anthropic",
+            call_type="messages",
+            tokens_used=tokens,
+        )
+
         return text, tokens
 
     def call_claude(

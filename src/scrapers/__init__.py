@@ -1,6 +1,7 @@
 """Scraper module with factory function."""
 
-from typing import Type
+import os
+from typing import Optional, Type
 
 from ..config import ScrapingConfig
 from ..storage.database import Database
@@ -24,6 +25,7 @@ def get_scraper(
     source_name: str,
     config: ScrapingConfig,
     db: Database,
+    focus_context: Optional[str] = None,
 ) -> BaseScraper:
     """Get a scraper instance by name.
 
@@ -31,6 +33,7 @@ def get_scraper(
         source_name: Short name or full name of the source.
         config: Scraping configuration.
         db: Database instance.
+        focus_context: Optional focus context for Perplexity scraper.
 
     Returns:
         Initialized scraper instance.
@@ -47,6 +50,7 @@ def get_scraper(
         "x": "twitter",
         "hn": "hackernews",
         "hackernews": "hackernews",
+        "perplexity": "perplexity",
     }
 
     normalized = name_map.get(source_name.lower())
@@ -60,26 +64,36 @@ def get_scraper(
     if scraper_class is None:
         raise ValueError(f"Scraper not implemented for: {normalized}")
 
+    # Pass focus_context to Perplexity scraper
+    if normalized == "perplexity" and focus_context:
+        return scraper_class(config, db, focus_context=focus_context)
+
     return scraper_class(config, db)
 
 
 def get_all_scrapers(
     config: ScrapingConfig,
     db: Database,
+    focus_context: Optional[str] = None,
 ) -> dict[str, BaseScraper]:
     """Get all registered scrapers.
 
     Args:
         config: Scraping configuration.
         db: Database instance.
+        focus_context: Optional focus context for Perplexity scraper.
 
     Returns:
         Dictionary of source name to scraper instance.
     """
-    return {
-        name: scraper_class(config, db)
-        for name, scraper_class in _SCRAPER_REGISTRY.items()
-    }
+    result = {}
+    for name, scraper_class in _SCRAPER_REGISTRY.items():
+        # Pass focus_context to Perplexity scraper
+        if name == "perplexity" and focus_context:
+            result[name] = scraper_class(config, db, focus_context=focus_context)
+        else:
+            result[name] = scraper_class(config, db)
+    return result
 
 
 def get_available_sources() -> list[str]:
@@ -107,6 +121,7 @@ def parse_sources(sources_str: str) -> list[str]:
         "x": "twitter",
         "hn": "hackernews",
         "hackernews": "hackernews",
+        "perplexity": "perplexity",
     }
 
     sources = []
@@ -150,6 +165,15 @@ def _register_all_scrapers() -> None:
         register_scraper("hackernews", HackerNewsScraper)
     except ImportError:
         pass
+
+    # Conditionally register Perplexity if API key is set
+    if os.environ.get("PERPLEXITY_API_KEY"):
+        try:
+            from .perplexity import PerplexityScraper
+
+            register_scraper("perplexity", PerplexityScraper)
+        except ImportError:
+            pass
 
 
 # Auto-register on import

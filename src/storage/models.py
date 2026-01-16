@@ -14,6 +14,17 @@ class Source(str, Enum):
     REDDIT = "reddit"
     TWITTER = "twitter"
     HACKERNEWS = "hackernews"
+    PERPLEXITY = "perplexity"
+
+
+class QueryCategory(str, Enum):
+    """Perplexity query categories for research angles."""
+
+    MARKET_TRENDS = "market_trends"
+    PAIN_POINTS = "pain_points"
+    COMPETITORS = "competitors"
+    SOLUTIONS = "solutions"
+    STATISTICS = "statistics"
 
 
 class ContentType(str, Enum):
@@ -229,6 +240,28 @@ class WebSearchResult(BaseModel):
     extracted_facts: list[str] = Field(default_factory=list)
     relevance_score: float = Field(ge=0.0, le=1.0, default=0.5)
     fetched_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class PerplexityQuery(BaseModel):
+    """Generated search query for Perplexity scraping."""
+
+    query_text: str
+    focus_context: str
+    category: QueryCategory
+    date_range_days: Optional[int] = None
+    template_used: Optional[str] = None
+
+
+class APIUsage(BaseModel):
+    """Tracks API call statistics for observability."""
+
+    id: Optional[int] = None
+    api_name: str  # 'perplexity' or 'anthropic'
+    call_type: Optional[str] = None  # 'search', 'chat', etc.
+    tokens_used: int = 0
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+    model_config = {"from_attributes": True}
 
 
 class ProgressEvent(BaseModel):
