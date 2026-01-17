@@ -53,6 +53,35 @@ class HackerNewsConfig(BaseModel):
     min_points: int = 5
 
 
+class PerplexityConfig(BaseModel):
+    """Perplexity scraping configuration."""
+
+    queries_per_run: int = Field(default=5, ge=1, le=10)
+    query_templates: Optional[list[str]] = None  # Custom templates override defaults
+    enabled: bool = True  # Can be disabled even if API key is set
+
+    @classmethod
+    def validate_templates(cls, templates: Optional[list[str]]) -> list[str]:
+        """Validate that custom templates contain {focus} placeholder.
+
+        Args:
+            templates: List of query templates to validate.
+
+        Returns:
+            List of validation error messages (empty if valid).
+        """
+        if not templates:
+            return []
+
+        errors = []
+        for i, template in enumerate(templates):
+            if "{focus}" not in template:
+                errors.append(
+                    f"Query template {i + 1} must contain {{focus}} placeholder: '{template}'"
+                )
+        return errors
+
+
 class ScrapingConfig(BaseModel):
     """Scraping configuration."""
 
@@ -63,6 +92,7 @@ class ScrapingConfig(BaseModel):
     twitter: TwitterConfig = Field(default_factory=TwitterConfig)
     producthunt: ProductHuntConfig = Field(default_factory=ProductHuntConfig)
     hackernews: HackerNewsConfig = Field(default_factory=HackerNewsConfig)
+    perplexity: PerplexityConfig = Field(default_factory=PerplexityConfig)
 
 
 class FocusPreset(BaseModel):
@@ -251,6 +281,18 @@ def validate_preset_names(config: AppConfig) -> list[str]:
                 f"Please rename your custom preset in config.yaml."
             )
     return errors
+
+
+def validate_perplexity_templates(config: AppConfig) -> list[str]:
+    """Validate that custom Perplexity query templates contain {focus} placeholder.
+
+    Args:
+        config: The application configuration.
+
+    Returns:
+        List of error messages (empty if valid).
+    """
+    return PerplexityConfig.validate_templates(config.scraping.perplexity.query_templates)
 
 
 def get_preset(name: str, config: Optional[AppConfig] = None) -> FocusPreset:

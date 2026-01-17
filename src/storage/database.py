@@ -25,7 +25,7 @@ SCHEMA = """
 -- Raw scraped data
 CREATE TABLE IF NOT EXISTS raw_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source TEXT NOT NULL CHECK(source IN ('producthunt', 'reddit', 'twitter', 'hackernews')),
+    source TEXT NOT NULL CHECK(source IN ('producthunt', 'reddit', 'twitter', 'hackernews', 'perplexity')),
     external_id TEXT NOT NULL,
     data JSON NOT NULL,
     scraped_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON analysis_runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_created ON analysis_runs(created_at);
+
+-- API usage tracking for observability
+CREATE TABLE IF NOT EXISTS api_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_name TEXT NOT NULL CHECK(api_name IN ('perplexity', 'anthropic')),
+    call_type TEXT,
+    tokens_used INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_usage_name ON api_usage(api_name);
+CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage(created_at);
 """
 
 
@@ -508,3 +520,55 @@ class Database:
         if result and result[0]:
             return datetime.fromisoformat(result[0])
         return None
+
+    # ---- API Usage operations ----
+
+    def record_api_usage(
+        self,
+        api_name: str,
+        call_type: Optional[str] = None,
+        tokens_used: int = 0,
+    ) -> int:
+        """Record an API usage event.
+
+        Args:
+            api_name: The API name ('perplexity' or 'anthropic').
+            call_type: Optional call type (e.g., 'search', 'chat').
+            tokens_used: Number of tokens used (if applicable).
+
+        Returns:
+            The ID of the inserted row.
+        """
+        table = self.db["api_usage"]
+        table.insert(
+            {
+                "api_name": api_name,
+                "call_type": call_type,
+                "tokens_used": tokens_used,
+                "created_at": datetime.utcnow().isoformat(),
+            }
+        )
+        return self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def get_api_usage_summary(self) -> dict[str, dict[str, Any]]:
+        """Get aggregated API usage statistics.
+
+        Returns:
+            Dictionary with api_name as key and stats dict as value.
+            Each stats dict contains: total_calls, total_tokens.
+        """
+        if "api_usage" not in self.db.table_names():
+            return {}
+
+        rows = self.db.execute(
+            """
+            SELECT api_name, COUNT(*) as total_calls, SUM(tokens_used) as total_tokens
+            FROM api_usage
+            GROUP BY api_name
+            """
+        ).fetchall()
+
+        return {
+            row[0]: {"total_calls": row[1], "total_tokens": row[2] or 0}
+            for row in rows
+        }

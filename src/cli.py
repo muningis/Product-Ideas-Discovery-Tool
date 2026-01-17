@@ -16,6 +16,7 @@ from .config import (
     load_config,
     resolve_focus,
     validate_credentials,
+    validate_perplexity_templates,
     validate_preset_names,
 )
 from .storage.database import Database
@@ -277,6 +278,7 @@ def status() -> None:
 
         cache_stats = db.get_cache_stats()
         recent_runs = db.get_recent_runs(5)
+        api_usage = db.get_api_usage_summary()
 
         # Resolve current focus
         current_focus = resolve_focus(config=app_config)
@@ -302,6 +304,7 @@ def status() -> None:
                     },
                     "scraped_data": source_stats,
                     "cache": cache_stats,
+                    "api_usage": api_usage,
                     "focus": {
                         "description": current_focus,
                         "source": focus_source,
@@ -352,6 +355,21 @@ def status() -> None:
                 # Show truncated custom focus
                 focus_display = current_focus[:50] + "..." if len(current_focus) > 50 else current_focus
                 console.print(f"  \"{focus_display}\" ({focus_source})")
+
+            # API Usage
+            console.print("\n[cyan]API Usage:[/cyan]")
+            if api_usage:
+                for api_name, usage in api_usage.items():
+                    calls = usage.get("total_calls", 0)
+                    tokens = usage.get("total_tokens", 0)
+                    if api_name == "perplexity":
+                        console.print(f"  Perplexity: {calls:>5} queries")
+                    elif api_name == "anthropic":
+                        console.print(f"  Claude:     {calls:>5} calls, {tokens:,} tokens")
+                    else:
+                        console.print(f"  {api_name}: {calls:>5} calls")
+            else:
+                console.print("  No API usage recorded")
 
             # Recent runs
             console.print("\n[cyan]Recent Runs:[/cyan]")
@@ -542,7 +560,7 @@ def scrape(
         typer.Option(
             "--sources",
             "-s",
-            help="Sources to scrape (comma-separated): producthunt,reddit,twitter,hackernews or 'all'",
+            help="Sources to scrape (comma-separated): producthunt,reddit,twitter,hackernews,perplexity or 'all'",
         ),
     ] = "all",
     days: Annotated[
@@ -561,6 +579,20 @@ def scrape(
             help="Maximum items to scrape per source",
         ),
     ] = None,
+    focus: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus",
+            help="Custom focus description for Perplexity queries",
+        ),
+    ] = None,
+    focus_preset: Annotated[
+        Optional[str],
+        typer.Option(
+            "--focus-preset",
+            help="Preset focus category for Perplexity queries",
+        ),
+    ] = None,
 ) -> None:
     """Scrape data from specified sources."""
     from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
@@ -572,6 +604,26 @@ def scrape(
         db = Database(get_db_path(app_config))
         db.init_db()
 
+        # Validate mutual exclusivity of focus options
+        if focus and focus_preset:
+            error_console.print("[red]Error: --focus and --focus-preset are mutually exclusive. Use one or the other.[/red]")
+            raise typer.Exit(2)
+
+        # Validate Perplexity query templates if configured
+        template_errors = validate_perplexity_templates(app_config)
+        if template_errors:
+            for err in template_errors:
+                error_console.print(f"[red]{err}[/red]")
+            raise typer.Exit(2)
+
+        # Resolve focus context for Perplexity
+        resolved_focus = None
+        try:
+            resolved_focus = resolve_focus(focus, focus_preset, app_config)
+        except ConfigError as e:
+            error_console.print(f"[red]Error: {e}[/red]")
+            raise typer.Exit(2)
+
         # Validate credentials
         cred_errors = validate_credentials(env)
         if cred_errors and not state.quiet:
@@ -582,12 +634,12 @@ def scrape(
         source_names = parse_sources(sources) if sources else ["all"]
 
         if "all" in source_names:
-            scrapers = get_all_scrapers(app_config.scraping, db)
+            scrapers = get_all_scrapers(app_config.scraping, db, focus_context=resolved_focus)
         else:
             scrapers = {}
             for name in source_names:
                 try:
-                    scrapers[name] = get_scraper(name, app_config.scraping, db)
+                    scrapers[name] = get_scraper(name, app_config.scraping, db, focus_context=resolved_focus)
                 except ValueError as e:
                     error_console.print(f"[red]Error: {e}[/red]")
                     raise typer.Exit(1)
@@ -969,12 +1021,12 @@ def run(
                 console.print("\n[cyan]Phase 1: Scraping data...[/cyan]")
 
             if "all" in source_names:
-                scrapers = get_all_scrapers(app_config.scraping, db)
+                scrapers = get_all_scrapers(app_config.scraping, db, focus_context=resolved_focus)
             else:
                 scrapers = {}
                 for name in source_names:
                     try:
-                        scrapers[name] = get_scraper(name, app_config.scraping, db)
+                        scrapers[name] = get_scraper(name, app_config.scraping, db, focus_context=resolved_focus)
                     except ValueError as e:
                         if state.verbose:
                             console.print(f"[yellow]Skipping {name}: {e}[/yellow]")
